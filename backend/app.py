@@ -1,4 +1,6 @@
 from flask import Flask, jsonify, request
+from werkzeug.security import generate_password_hash, check_password_hash
+from flask_cors import CORS
 from models import db, User
 from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
 
@@ -10,6 +12,8 @@ app.config['SECRET_KEY'] = '1234'
 
 app.config['JWT_SECRET_KEY'] = 'super-secret-key'
 #app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+CORS(app)
 
 JWTManager(app)
 db.init_app(app)
@@ -51,10 +55,10 @@ def login():
 
         user = User.query.filter_by(username=username, password = password, role=role).first()
         if user is not None and user.role == 'admin':
-            access_token = create_access_token(identity=user.id, additional_claims={'role':'admin'})
+            access_token = create_access_token(identity=str(user.id), additional_claims={'role': 'admin'})
             return jsonify({'message': 'Admin login successful', 'role': 'admin', 'access_token': access_token}), 200
         if user:
-            access_token = create_access_token(identity = user.id, additional_claims={'role':'admin'})
+            access_token = create_access_token(identity=str(user.id), additional_claims={'role': user.role})
             return jsonify({'message': 'Login successful', 'role': 'user', 'access_token': access_token}), 200
 
     return jsonify({'error': 'Method not allowed'}), 405
@@ -77,7 +81,7 @@ if __name__ == '__main__':
             admin = User()
             admin.username = 'admin'
             admin.email = 'admin@gmail.com'
-            admin.password = 'admin123'
+            admin.password = generate_password_hash('admin123')
             admin.role = 'admin'
             db.session.add(admin)
             db.session.commit()
