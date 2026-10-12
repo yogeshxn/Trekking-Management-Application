@@ -1,11 +1,18 @@
-<script setup></script>
+<script>
+import { RouterLink, RouterView }  from 'vue-router';
+</script>
 
 <template>
-  <h1>You did it!</h1>
-  <p>
-    Visit <a href="https://vuejs.org/" target="_blank" rel="noopener">vuejs.org</a> to read the
-    documentation
-  </p>
+ 
+  <RouterView />
 </template>
 
-<style scoped></style>
+<style scoped>
+header {
+  line-height: 1.6;
+  max-height: 100vh;
+}
+
+
+
+</style>

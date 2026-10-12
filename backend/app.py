@@ -1,19 +1,66 @@
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from models import db, User
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
 
 app = Flask(__name__)
 
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///tma.db'
+
+app.config['SECRET_KEY'] = '1234'
+
+app.config['JWT_SECRET_KEY'] = 'super-secret-key'
 #app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
+JWTManager(app)
 db.init_app(app)
 
 @app.route("/register" , methods = ["GET" , "POST"])
 def register():
-    return jsonify({'message': 'Registration endpoint'}), 200
+    data = request.get_json()
+    if not data:
+        return jsonify({"error": "Invalid input"}), 400
+    if request.method == "POST":
+        username = data.get("username")
+        password = data.get("password")
+        email = data.get("email")
+        role = data.get("role")
 
+        user = User()
+        user.username = username
+        user.password = password
+        user.email = email
+        user.role = role
+
+        db.session.add(user)
+        db.session.commit()
+
+        return jsonify({"message": "Registration Successful"}), 201
+
+    return jsonify({"error": "Method not allowed"}), 405
+
+@app.route('/admin-login', methods = ['GET' , 'POST'])
+def login():
+    data = request.get_json()
+    if not data:
+        return jsonify({'error': 'Invalid input'}), 400
+
+    if request.method == 'POST':
+        username = data.get('username')
+        password = data.get('password')
+        role = data.get('role')
+
+        user = User.query.filter_by(username=username, password = password, role=role).first()
+        if user is not None and user.role == 'admin':
+            access_token = create_access_token(identity=user.id, additional_claims={'role':'admin'})
+            return jsonify({'message': 'Admin login successful', 'role': 'admin', 'access_token': access_token}), 200
+        if user:
+            access_token = create_access_token(identity = user.id, additional_claims={'role':'admin'})
+            return jsonify({'message': 'Login successful', 'role': 'user', 'access_token': access_token}), 200
+
+    return jsonify({'error': 'Method not allowed'}), 405
 
 @app.route('/', methods = ['GET'])
+@jwt_required()
 def home():
     data = {
         'numbers': [1,2,3,4],
