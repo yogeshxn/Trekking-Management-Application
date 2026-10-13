@@ -11,7 +11,7 @@
             </div>
             <button type = 'submit'>Login</button>
         </form>
-        <a href="#" @click="$emit('registration-success')">Switch to Registration</a>
+        <a href="#" @click.prevent="$emit('register-success')">Switch to Registration</a>
     </div>
 </template>
 
@@ -32,10 +32,10 @@ export default {
     methods: {
         async loggedIn() {
             try {
-                const response = await axios.post('http://localhost:5000/login', {
+                const response = await axios.post('http://localhost:5000/admin-login', {
                     username: this.form.username,
                     password: this.form.password,
-                    role: 'user'
+                    role: 'trekker'
                 });
 
                 console.log('Login successful:', response.data);

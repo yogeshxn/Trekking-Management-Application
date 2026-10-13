@@ -6,7 +6,7 @@
                 <UserLogin @login-success="handleLoginSuccess" @register-success="isRegistered = true"/>
             </div>
             <div v-else>
-                <UserRegister @registration_success="handleRegistration" @login-success='isloggedIn = true'/>
+                <UserRegister @registration-success="handleRegistration" />
             </div>
         </div>
         <div v-else>
@@ -38,7 +38,7 @@ export default {
             this.isloggedIn = true;
         },
         handleRegistration() {
-            this.isRegistered = true;
+            this.isRegistered = false;
         }
     }
 }
