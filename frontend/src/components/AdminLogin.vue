@@ -1,13 +1,16 @@
 <template>
     <div>
         <form @submit.prevent = 'loggedIn'>
-            <label for = 'username'>Username:</label>
-            <input type = 'text' v-model = 'form.username' placeholder="Username" />
-
-            <label for = 'passeord'>Password:</label>
-            <input type = 'password' v-model = 'form.password' placeholder="Password" />
-
+            <div>
+                <label for = 'admin-username'>Username:</label>
+                <input id = 'admin-username' type = 'text' v-model = 'form.username' placeholder="Username" />
+            </div>
+            <div>
+                <label for = 'admin-password'>Password:</label>
+                <input id = 'admin-password' type = 'password' v-model = 'form.password' placeholder="Password" />
+            </div>
             <button type = 'submit'>Login</button>
+            <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
         </form>
     </div>
 </template>
@@ -21,14 +24,16 @@ export default {
             form: {
                 username: '',
                 password: ''
-            }
+            },
+            errorMessage: ''
         }
     },
 
     methods: {
         async loggedIn() {
+            this.errorMessage = '';
             try {
-                const response = await axios.post('http://127.0.0.1:5000/login', {
+                const response = await axios.post('http://127.0.0.1:5000/admin-login', {
                     username: this.form.username,
                     password: this.form.password,
                     role: 'admin'
@@ -36,9 +41,10 @@ export default {
 
                 console.log('Login successful:', response.data);
                 localStorage.setItem('token', response.data.access_token);
-                this.$router.push('/admin');
+                this.$emit('login-success');
             } catch (error) {
                 console.error('Login error:', error);
+                this.errorMessage = error.response?.data?.error || 'Unable to log in. Please check the server and try again.';
             }
         }
     }

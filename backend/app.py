@@ -18,6 +18,17 @@ CORS(app)
 JWTManager(app)
 db.init_app(app)
 
+def verify_password(user, password):
+    if user.password.startswith(('scrypt:', 'pbkdf2:')):
+        return check_password_hash(user.password, password)
+
+    if user.password == password:
+        user.password = generate_password_hash(password)
+        db.session.commit()
+        return True
+
+    return False
+
 @app.route("/register" , methods = ["GET" , "POST"])
 def register():
     data = request.get_json()
@@ -31,7 +42,7 @@ def register():
 
         user = User()
         user.username = username
-        user.password = password
+        user.password = generate_password_hash(password)
         user.email = email
         user.role = role
 
@@ -53,13 +64,16 @@ def login():
         password = data.get('password')
         role = data.get('role')
 
-        user = User.query.filter_by(username=username, password = password, role=role).first()
-        if user is not None and user.role == 'admin':
-            access_token = create_access_token(identity=str(user.id), additional_claims={'role': 'admin'})
-            return jsonify({'message': 'Admin login successful', 'role': 'admin', 'access_token': access_token}), 200
-        if user:
+        user = User.query.filter_by(username=username, role=role).first()
+        if user and verify_password(user, password):
+            if user.role == 'admin':
+                access_token = create_access_token(identity=str(user.id), additional_claims={'role': 'admin'})
+                return jsonify({'message': 'Admin login successful', 'role': 'admin', 'access_token': access_token}), 200
+
             access_token = create_access_token(identity=str(user.id), additional_claims={'role': user.role})
-            return jsonify({'message': 'Login successful', 'role': 'user', 'access_token': access_token}), 200
+            return jsonify({'message': 'Login successful', 'role': user.role, 'access_token': access_token}), 200
+
+        return jsonify({'error': 'Invalid username, password, or role'}), 401
 
     return jsonify({'error': 'Method not allowed'}), 405
 

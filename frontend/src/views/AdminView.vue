@@ -1,18 +1,36 @@
 <template>
     <div>
-        Admin
+        <div>Admin</div>
 
-        <AdminLogin />
+        <div v-if="!isloggedIn">
+            <AdminLogin  @login-success="handleLoginSuccess"/>
+        </div>
+
+        <div v-else>
+            <AdminDash />
+        </div>
     </div>
 </template>
 
 <script>
 import AdminLogin from '@/components/AdminLogin.vue';
+import AdminDash from '@/components/AdminDash.vue';
 
 export default {
     name: 'AdminView',
     components: {
-        AdminLogin
+        AdminLogin,
+        AdminDash
+    },
+    data() {
+        return {
+            isloggedIn: false,
+        }
+    },
+    methods: {
+        handleLoginSuccess() {
+            this.isloggedIn = true
+        },
     }
 }
 </script>
