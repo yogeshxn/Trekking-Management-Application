@@ -1,36 +1,31 @@
 <template>
-    <div>
-        <div>Admin</div>
-
-        <div v-if="!isloggedIn">
-            <AdminLogin  @login-success="handleLoginSuccess"/>
-        </div>
-
-        <div v-else>
-            <AdminDash />
-        </div>
-    </div>
+  <AdminDash v-if="isDashboard" />
+  <AuthLayout v-else role="admin">
+    <AdminLogin @login-success="handleLoginSuccess" />
+  </AuthLayout>
 </template>
 
 <script>
-import AdminLogin from '@/components/AdminLogin.vue';
-import AdminDash from '@/components/AdminDash.vue';
+import AdminDash from '@/components/AdminDash.vue'
+import AdminLogin from '@/components/AdminLogin.vue'
+import AuthLayout from '@/components/AuthLayout.vue'
 
 export default {
-    name: 'AdminView',
-    components: {
-        AdminLogin,
-        AdminDash
+  name: 'AdminView',
+  components: {
+    AdminDash,
+    AdminLogin,
+    AuthLayout,
+  },
+  computed: {
+    isDashboard() {
+      return this.$route.path === '/admin/dashboard'
     },
-    data() {
-        return {
-            isloggedIn: false,
-        }
+  },
+  methods: {
+    handleLoginSuccess() {
+      this.$router.push('/admin/dashboard')
     },
-    methods: {
-        handleLoginSuccess() {
-            this.isloggedIn = true
-        },
-    }
+  },
 }
 </script>
