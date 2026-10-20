@@ -33,7 +33,7 @@
 </template>
 
 <script>
-import axios from 'axios'
+import api from '@/services/api'
 
 export default {
   name: 'AdminLogin',
@@ -54,7 +54,7 @@ export default {
       this.isSubmitting = true
 
       try {
-        const response = await axios.post('http://127.0.0.1:5000/admin-login', {
+        const response = await api.post('/admin-login', {
           username: this.form.username,
           password: this.form.password,
           role: 'admin',

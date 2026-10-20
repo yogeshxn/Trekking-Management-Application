@@ -1,5 +1,6 @@
 import AdminView from '../views/AdminView.vue';
 import LandingPage from '../views/LandingPage.vue';
+import StaffView from '../views/StaffView.vue';
 import UserView from '../views/UserView.vue';
 
 import { createRouter, createWebHistory } from 'vue-router'
@@ -11,6 +12,12 @@ const routes = [
     path: '/admin/dashboard',
     component: AdminView,
     meta: { requiresAuth: true, role: 'admin', loginPath: '/admin' },
+  },
+  { path: '/staff', component: StaffView },
+  {
+    path: '/staff/dashboard',
+    component: StaffView,
+    meta: { requiresAuth: true, role: 'staff', loginPath: '/staff' },
   },
   { path: '/user', component: UserView },
   {

@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import Text
 
 db = SQLAlchemy()
 
@@ -18,6 +19,7 @@ class Trek(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(100), nullable=False)
     location = db.Column(db.String(100), nullable=False)
+    description = db.Column(Text, nullable=False, default='')
     difficulty = db.Column(db.String(50), nullable=False) # Easy, Moderate, Hard
     duration = db.Column(db.Integer, nullable = False)
     available_slots = db.Column(db.Integer, nullable = False)
@@ -29,11 +31,12 @@ class Trek(db.Model):
 
 class Booking(db.Model):
     __tablename__ = 'bookings'
+    __table_args__ = (db.UniqueConstraint('user_id', 'trek_id', name='uq_booking_user_trek'),)
 
     id = db.Column(db.Integer, primary_key = True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable = False)
     trek_id = db.Column(db.Integer, db.ForeignKey('treks.id'), nullable = False)
-    booking_date = db.Column(db.DateTime, default = datetime.utcnow)
+    booking_date = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     status = db.Column(db.String(20), nullable = False, default = 'Booked') # Booked, Cancelled, Completed
     payment_status = db.Column(db.String(20), nullable = True, default = 'Pending') # Pending, Paid
 
@@ -42,6 +45,7 @@ class Staff(db.Model):
     __tablename__ = 'staffs'
 
     id = db.Column(db.Integer, primary_key = True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), unique=True, nullable=True)
     name = db.Column(db.String(100), nullable = False)
     phone = db.Column(db.String(20), nullable = False)
     assigned_trek = db.Column(db.Integer, db.ForeignKey('treks.id'), nullable = True)

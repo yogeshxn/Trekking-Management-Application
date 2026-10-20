@@ -33,6 +33,7 @@
         name="password"
         autocomplete="new-password"
         placeholder="Create a password"
+        minlength="8"
         required
       />
     </div>
@@ -45,7 +46,7 @@
 </template>
 
 <script>
-import axios from 'axios'
+import api from '@/services/api'
 
 export default {
   name: 'UserRegister',
@@ -67,7 +68,7 @@ export default {
       this.isSubmitting = true
 
       try {
-        await axios.post('http://127.0.0.1:5000/register', {
+        await api.post('/register', {
           username: this.form.username,
           email: this.form.email,
           password: this.form.password,
