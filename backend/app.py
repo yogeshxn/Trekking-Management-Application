@@ -150,12 +150,11 @@ def register():
     if not username or '@' not in email or len(password) < 8:
         return jsonify({'error': 'Enter a username, valid email, and password with at least 8 characters.'}), 400
 
-    user = User(
-        username=username,
-        email=email,
-        password=generate_password_hash(password),
-        role='trekker',
-    )
+    user = User()
+    user.username = username
+    user.email = email
+    user.password = generate_password_hash(password)
+    user.role = 'trekker'
     db.session.add(user)
     try:
         db.session.commit()
@@ -246,7 +245,7 @@ def book_trek(trek_id):
         )
         .values(available_slots=Trek.available_slots - 1)
     )
-    if update_result.rowcount != 1:
+    if getattr(update_result, 'rowcount', 0) != 1:
         db.session.rollback()
         return jsonify({'error': 'This trek is fully booked.'}), 409
 
@@ -255,7 +254,11 @@ def book_trek(trek_id):
         booking.payment_status = 'Pending'
         booking.booking_date = datetime.now(timezone.utc).replace(tzinfo=None)
     else:
-        booking = Booking(user_id=user_id, trek_id=trek_id, status='Booked', payment_status='Pending')
+        booking = Booking()
+        booking.user_id = user_id
+        booking.trek_id = trek_id
+        booking.status = 'Booked'
+        booking.payment_status = 'Pending'
         db.session.add(booking)
 
     try:
@@ -284,8 +287,9 @@ def cancel_booking(booking_id):
             Booking.status == 'Booked',
         )
         .values(status='Cancelled')
+        .returning(Booking.id)
     )
-    if cancellation.rowcount != 1:
+    if cancellation.scalar_one_or_none() is None:
         db.session.rollback()
         return jsonify({'error': 'This booking has already been cancelled.'}), 409
 
@@ -360,8 +364,8 @@ def admin_list_treks():
 @role_required('admin')
 def admin_create_trek():
     data, error = parse_trek_payload(request.get_json(silent=True))
-    if error:
-        return jsonify({'error': error}), 400
+    if error or data is None:
+        return jsonify({'error': error or 'Complete all required trek details.'}), 400
 
     trek = Trek(**data)
     db.session.add(trek)
@@ -399,8 +403,16 @@ def admin_create_staff():
     username = data.get('username')
     email = data.get('email')
     password = data.get('password', '')
-    if not all(isinstance(value, str) for value in (name, phone, username, email, password)):
+    if not all((
+        isinstance(name, str),
+        isinstance(phone, str),
+        isinstance(username, str),
+        isinstance(email, str),
+        isinstance(password, str),
+    )):
         return jsonify({'error': 'Enter staff details and a password with at least 8 characters.'}), 400
+    assert isinstance(name, str) and isinstance(phone, str) and isinstance(username, str)
+    assert isinstance(email, str)
     name, phone, username = name.strip(), phone.strip(), username.strip()
     email = email.strip().lower()
     if not all((name, phone, username)) or '@' not in email or len(password) < 8:
@@ -416,21 +428,19 @@ def admin_create_staff():
         if not assigned_trek:
             return jsonify({'error': 'The selected trek does not exist.'}), 400
 
-    user = User(
-        username=username,
-        email=email,
-        password=generate_password_hash(password),
-        role='staff',
-    )
+    user = User()
+    user.role = 'staff'
+    user.password = generate_password_hash(password)
+    user.username = username
+    user.email = email
     db.session.add(user)
     try:
         db.session.flush()
-        staff = Staff(
-            user_id=user.id,
-            name=name,
-            phone=phone,
-            assigned_trek=assigned_trek.id if assigned_trek else None,
-        )
+        staff = Staff()
+        staff.user_id = user.id
+        staff.name = name
+        staff.phone = phone
+        staff.assigned_trek = assigned_trek.id if assigned_trek else None
         db.session.add(staff)
         db.session.flush()
         if assigned_trek:
@@ -496,12 +506,11 @@ if __name__ == '__main__':
     with app.app_context():
         initialize_database()
         if not User.query.filter_by(username='admin').first():
-            admin = User(
-                username='admin',
-                email='admin@gmail.com',
-                password=generate_password_hash('admin123'),
-                role='admin',
-            )
+            admin = User()
+            admin.username = 'admin'
+            admin.email = 'admin@gmail.com'
+            admin.password = generate_password_hash('admin123')
+            admin.role = 'admin'
             db.session.add(admin)
             db.session.commit()
     app.run(debug=True)

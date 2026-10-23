@@ -611,6 +611,7 @@ export default {
   font-size: 9px;
   line-height: 1.7;
   -webkit-box-orient: vertical;
+  line-clamp: 2;
   -webkit-line-clamp: 2;
 }
 
