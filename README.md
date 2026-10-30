@@ -6,7 +6,7 @@ A trekking coordination app with separate workspaces for trekkers, field staff, 
 
 - Trekkers can browse upcoming open treks, search by route or location, filter by difficulty, reserve an available place, review bookings, and cancel an active booking.
 - Staff can review their assigned trek and participant roster, then update the trek status. Completing a trek also marks its active bookings complete.
-- Administrators can publish treks, create staff login accounts, and assign one staff member to each trek.
+- Administrators can create, update, and remove treks; create and manage staff accounts; assign staff; search users, staff, and treks; deactivate or blacklist accounts; and review trekking and booking statistics.
 - Trekker, staff, and administrator APIs require a role-specific JWT. Public registration always creates a trekker account.
 
 ## Run locally
@@ -27,7 +27,7 @@ npm install
 npm run dev
 ```
 
-Open the local Vite URL printed in the frontend terminal. Administrators publish treks and provision staff accounts from the admin portal; staff then sign in through the staff portal, and trekkers can register and reserve available places.
+Open the local Vite URL printed in the frontend terminal. Administrators manage routes, staff assignments, account access, and reports from the admin portal; staff then sign in through the staff portal, and trekkers can register and reserve available places. Treks with booking history cannot be deleted, preserving existing booking records.
 
 ## API tests
 

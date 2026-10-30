@@ -7,12 +7,13 @@
 
     <section class="page-content">
       <h1>Admin dashboard</h1>
-      <p class="intro">Add treks, create staff accounts, and assign staff to treks.</p>
+      <p class="intro">Manage routes, staff, accounts, and trekking activity.</p>
 
       <div class="summary">
         <p>Total treks: <strong>{{ treks.length }}</strong></p>
         <p>Open treks: <strong>{{ openTreksCount }}</strong></p>
         <p>Staff: <strong>{{ staff.length }}</strong></p>
+        <p>Users: <strong>{{ reports.users || 0 }}</strong></p>
       </div>
 
       <nav class="tabs" aria-label="Admin sections">
@@ -30,8 +31,28 @@
         >
           Staff
         </button>
+        <button
+          type="button"
+          :class="{ selected: activeTab === 'users' }"
+          @click="activeTab = 'users'"
+        >
+          Users
+        </button>
+        <button
+          type="button"
+          :class="{ selected: activeTab === 'reports' }"
+          @click="activeTab = 'reports'"
+        >
+          Reports
+        </button>
         <button type="button" :disabled="isLoading" @click="loadData">Refresh</button>
       </nav>
+
+      <form class="search-bar" @submit.prevent="loadData">
+        <label for="admin-search">Search users, staff, or treks</label>
+        <input id="admin-search" v-model.trim="searchQuery" type="search" />
+        <button type="submit" :disabled="isLoading">Search</button>
+      </form>
 
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
       <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
@@ -39,7 +60,7 @@
 
       <template v-else-if="activeTab === 'treks'">
         <section class="panel">
-          <h2>Add a trek</h2>
+          <h2>{{ editingTrekId ? 'Update trek' : 'Add a trek' }}</h2>
           <form class="form-grid" @submit.prevent="createTrek">
             <label>
               Trek name
@@ -73,12 +94,28 @@
               End date
               <input v-model="trekForm.end_date" type="date" required />
             </label>
+            <label>
+              Status
+              <select v-model="trekForm.status" required>
+                <option>Open</option>
+                <option>Closed</option>
+                <option>Completed</option>
+              </select>
+            </label>
             <label class="full-width">
               Description
               <textarea v-model.trim="trekForm.description" rows="3" maxlength="2000"></textarea>
             </label>
             <button class="primary-button full-width" type="submit" :disabled="isSaving">
-              {{ isSaving ? 'Saving…' : 'Add trek' }}
+              {{ isSaving ? 'Saving…' : editingTrekId ? 'Save changes' : 'Add trek' }}
+            </button>
+            <button
+              v-if="editingTrekId"
+              type="button"
+              :disabled="isSaving"
+              @click="cancelTrekEdit"
+            >
+              Cancel
             </button>
           </form>
         </section>
@@ -96,6 +133,7 @@
                   <th>Places left</th>
                   <th>Status</th>
                   <th>Assigned staff</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -118,6 +156,10 @@
                       </option>
                     </select>
                   </td>
+                  <td class="action-cell">
+                    <button type="button" @click="editTrek(trek)">Edit</button>
+                    <button type="button" :disabled="isSaving" @click="deleteTrek(trek)">Remove</button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -125,10 +167,24 @@
         </section>
       </template>
 
-      <template v-else>
+      <template v-else-if="activeTab === 'staff'">
         <section class="panel">
-          <h2>Create a staff account</h2>
-          <form class="form-grid" @submit.prevent="createStaff">
+          <h2>{{ editingStaffId ? 'Update staff profile' : 'Create a staff account' }}</h2>
+          <form v-if="editingStaffId" class="form-grid" @submit.prevent="updateStaff">
+            <label>
+              Full name
+              <input v-model.trim="staffEditForm.name" required maxlength="100" />
+            </label>
+            <label>
+              Phone
+              <input v-model.trim="staffEditForm.phone" required maxlength="20" />
+            </label>
+            <button class="primary-button" type="submit" :disabled="isSaving">
+              {{ isSaving ? 'Saving…' : 'Save changes' }}
+            </button>
+            <button type="button" :disabled="isSaving" @click="cancelStaffEdit">Cancel</button>
+          </form>
+          <form v-else class="form-grid" @submit.prevent="createStaff">
             <label>
               Full name
               <input v-model.trim="staffForm.name" required maxlength="100" />
@@ -175,6 +231,8 @@
                   <th>Username</th>
                   <th>Phone</th>
                   <th>Assigned trek</th>
+                  <th>Account status</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -183,9 +241,59 @@
                   <td>{{ member.username || '—' }}</td>
                   <td>{{ member.phone }}</td>
                   <td>{{ member.assigned_trek_name || 'Not assigned' }}</td>
+                  <td>{{ accountStatus(member) }}</td>
+                  <td><button type="button" @click="editStaff(member)">Edit</button></td>
                 </tr>
               </tbody>
             </table>
+          </div>
+        </section>
+      </template>
+      <template v-else-if="activeTab === 'users'">
+        <section class="panel">
+          <h2>All users and staff accounts</h2>
+          <p v-if="!users.length">No matching accounts found.</p>
+          <div v-else class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Username</th>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Account controls</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="user in users" :key="user.id">
+                  <td>{{ user.username }}</td>
+                  <td>{{ user.staff_name || '—' }}</td>
+                  <td>{{ user.email }}</td>
+                  <td>{{ user.role }}</td>
+                  <td>{{ accountStatus(user) }}</td>
+                  <td v-if="user.role !== 'admin'" class="action-cell">
+                    <button type="button" :disabled="isSaving" @click="updateUserStatus(user, 'active', !user.active)">
+                      {{ user.active ? 'Deactivate' : 'Reactivate' }}
+                    </button>
+                    <button type="button" :disabled="isSaving" @click="updateUserStatus(user, 'blacklisted', !user.blacklisted)">
+                      {{ user.blacklisted ? 'Remove blacklist' : 'Blacklist' }}
+                    </button>
+                  </td>
+                  <td v-else>Protected</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </template>
+      <template v-else>
+        <section class="panel">
+          <h2>Trekking statistics</h2>
+          <div class="report-grid">
+            <p v-for="item in reportItems" :key="item.label">
+              {{ item.label }}: <strong>{{ reports[item.key] ?? 0 }}</strong>
+            </p>
           </div>
         </section>
       </template>
@@ -207,6 +315,7 @@ function emptyTrekForm() {
     available_slots: 10,
     start_date: '',
     end_date: '',
+    status: 'Open',
   }
 }
 
@@ -229,9 +338,15 @@ export default {
       activeTab: 'treks',
       treks: [],
       staff: [],
+      users: [],
+      reports: {},
+      searchQuery: '',
       assignmentSelections: {},
       trekForm: emptyTrekForm(),
       staffForm: emptyStaffForm(),
+      editingTrekId: null,
+      editingStaffId: null,
+      staffEditForm: { name: '', phone: '' },
       isLoading: true,
       isSaving: false,
       busyAssignmentId: null,
@@ -243,6 +358,19 @@ export default {
     openTreksCount() {
       return this.treks.filter((trek) => trek.status === 'Open').length
     },
+    reportItems() {
+      return [
+        { label: 'Trekker accounts', key: 'users' },
+        { label: 'Staff accounts', key: 'staff' },
+        { label: 'All treks', key: 'total_treks' },
+        { label: 'Open treks', key: 'open_treks' },
+        { label: 'Completed treks', key: 'completed_treks' },
+        { label: 'All bookings', key: 'total_bookings' },
+        { label: 'Active bookings', key: 'active_bookings' },
+        { label: 'Completed bookings', key: 'completed_bookings' },
+        { label: 'Cancelled bookings', key: 'cancelled_bookings' },
+      ]
+    },
   },
   created() {
     this.loadData()
@@ -253,10 +381,17 @@ export default {
       this.errorMessage = ''
 
       try {
-        const treksResponse = await api.get('/api/admin/treks')
-        const staffResponse = await api.get('/api/admin/staff')
+        const config = { params: { q: this.searchQuery } }
+        const [treksResponse, staffResponse, usersResponse, reportsResponse] = await Promise.all([
+          api.get('/api/admin/treks', config),
+          api.get('/api/admin/staff', config),
+          api.get('/api/admin/users', config),
+          api.get('/api/admin/reports'),
+        ])
         this.treks = treksResponse.data
         this.staff = staffResponse.data
+        this.users = usersResponse.data
+        this.reports = reportsResponse.data
         this.assignmentSelections = {}
 
         this.treks.forEach((trek) => {
@@ -277,12 +412,55 @@ export default {
       this.notice = ''
 
       try {
-        await api.post('/api/admin/treks', this.trekForm)
-        this.trekForm = emptyTrekForm()
-        this.notice = 'Trek added successfully.'
+        if (this.editingTrekId) {
+          await api.patch(`/api/admin/treks/${this.editingTrekId}`, this.trekForm)
+        } else {
+          await api.post('/api/admin/treks', this.trekForm)
+        }
+        const wasEditing = Boolean(this.editingTrekId)
+        this.cancelTrekEdit()
+        this.notice = wasEditing ? 'Trek updated successfully.' : 'Trek added successfully.'
         await this.loadData()
       } catch (error) {
-        this.errorMessage = error.response?.data?.error || 'Could not add the trek.'
+        this.errorMessage = error.response?.data?.error || 'Could not save the trek.'
+      } finally {
+        this.isSaving = false
+      }
+    },
+    editTrek(trek) {
+      this.editingTrekId = trek.id
+      this.trekForm = {
+        name: trek.name,
+        location: trek.location,
+        description: trek.description || '',
+        difficulty: trek.difficulty,
+        duration: trek.duration,
+        available_slots: trek.available_slots,
+        start_date: trek.start_date,
+        end_date: trek.end_date,
+        status: trek.status,
+      }
+      this.activeTab = 'treks'
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    },
+    cancelTrekEdit() {
+      this.editingTrekId = null
+      this.trekForm = emptyTrekForm()
+    },
+    async deleteTrek(trek) {
+      if (!window.confirm(`Remove "${trek.name}"? Routes with booking history cannot be removed.`)) {
+        return
+      }
+      this.isSaving = true
+      this.errorMessage = ''
+      this.notice = ''
+      try {
+        await api.delete(`/api/admin/treks/${trek.id}`)
+        this.notice = 'Trek removed.'
+        if (this.editingTrekId === trek.id) this.cancelTrekEdit()
+        await this.loadData()
+      } catch (error) {
+        this.errorMessage = error.response?.data?.error || 'Could not remove the trek.'
       } finally {
         this.isSaving = false
       }
@@ -302,6 +480,47 @@ export default {
       } finally {
         this.isSaving = false
       }
+    },
+    editStaff(member) {
+      this.editingStaffId = member.id
+      this.staffEditForm = { name: member.name, phone: member.phone }
+    },
+    cancelStaffEdit() {
+      this.editingStaffId = null
+      this.staffEditForm = { name: '', phone: '' }
+    },
+    async updateStaff() {
+      this.isSaving = true
+      this.errorMessage = ''
+      this.notice = ''
+      try {
+        await api.patch(`/api/admin/staff/${this.editingStaffId}`, this.staffEditForm)
+        this.cancelStaffEdit()
+        this.notice = 'Staff profile updated.'
+        await this.loadData()
+      } catch (error) {
+        this.errorMessage = error.response?.data?.error || 'Could not update the staff profile.'
+      } finally {
+        this.isSaving = false
+      }
+    },
+    async updateUserStatus(user, field, value) {
+      this.isSaving = true
+      this.errorMessage = ''
+      this.notice = ''
+      try {
+        await api.patch(`/api/admin/users/${user.id}/status`, { [field]: value })
+        this.notice = 'Account status updated.'
+        await this.loadData()
+      } catch (error) {
+        this.errorMessage = error.response?.data?.error || 'Could not update the account status.'
+      } finally {
+        this.isSaving = false
+      }
+    },
+    accountStatus(account) {
+      if (account.blacklisted) return 'Blacklisted'
+      return account.active ? 'Active' : 'Deactivated'
     },
     async assignStaff(trek) {
       this.busyAssignmentId = trek.id
@@ -419,8 +638,64 @@ h1 {
   color: white;
 }
 
+.search-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin: 14px 0;
+}
+
+.search-bar label {
+  font-size: 13px;
+  font-weight: bold;
+}
+
+.search-bar input {
+  flex: 1 1 220px;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid #bbb;
+  border-radius: 3px;
+  font: inherit;
+}
+
+.search-bar button,
+.action-cell button {
+  padding: 7px 10px;
+  border: 1px solid #355b3e;
+  border-radius: 4px;
+  background: white;
+  color: #355b3e;
+  cursor: pointer;
+}
+
+.action-cell {
+  white-space: nowrap;
+}
+
+.action-cell button + button {
+  margin-left: 5px;
+}
+
+.report-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.report-grid p {
+  margin: 0;
+  padding: 14px;
+  border: 1px solid #e5e5e5;
+  border-radius: 4px;
+  background: #fafbf8;
+}
+
 .tabs button:disabled,
-.primary-button:disabled {
+.primary-button:disabled,
+.action-cell button:disabled,
+.search-bar button:disabled {
   cursor: wait;
   opacity: 0.7;
 }

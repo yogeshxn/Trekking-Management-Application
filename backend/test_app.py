@@ -208,6 +208,155 @@ class TrekkingApiTests(unittest.TestCase):
         self.assertEqual(login_response.status_code, 200)
         self.assertEqual(login_response.json['role'], 'staff')
 
+    def test_admin_can_search_update_and_remove_treks(self):
+        headers = self.auth_headers(self.admin, 'admin')
+        response = self.client.get('/api/admin/treks?q=cedar', headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([trek['name'] for trek in response.json], ['Cedar Ridge'])
+
+        payload = {
+            'name': 'Pine Ridge',
+            'location': self.trek.location,
+            'description': 'Updated description',
+            'difficulty': 'Hard',
+            'duration': 3,
+            'available_slots': 5,
+            'start_date': self.trek.start_date.isoformat(),
+            'end_date': self.trek.end_date.isoformat(),
+            'status': 'Closed',
+        }
+        response = self.client.patch(
+            f'/api/admin/treks/{self.trek.id}',
+            headers=headers,
+            json=payload,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['name'], 'Pine Ridge')
+        self.assertEqual(db.session.get(Trek, self.trek.id).status, 'Closed')
+
+        response = self.client.delete(f'/api/admin/treks/{self.trek.id}', headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(db.session.get(Trek, self.trek.id))
+        self.assertIsNone(db.session.get(Staff, self.staff.id).assigned_trek)
+
+    def test_admin_can_search_and_manage_users_and_staff(self):
+        headers = self.auth_headers(self.admin, 'admin')
+        response = self.client.get('/api/admin/users?q=Taylor', headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json[0]['staff_name'], 'Taylor Guide')
+        self.assertEqual(
+            self.client.get('/api/admin/staff?q=Taylor', headers=headers).json[0]['name'],
+            'Taylor Guide',
+        )
+
+        response = self.client.patch(
+            f'/api/admin/staff/{self.staff.id}',
+            headers=headers,
+            json={'name': 'Morgan Guide', 'phone': '555-0199'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(db.session.get(Staff, self.staff.id).name, 'Morgan Guide')
+
+        response = self.client.patch(
+            f'/api/admin/users/{self.trekker.id}/status',
+            headers=headers,
+            json={'active': False},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(db.session.get(User, self.trekker.id).active)
+        self.assertEqual(
+            self.client.get(
+                '/api/treks',
+                headers=self.auth_headers(self.trekker, 'trekker'),
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post('/admin-login', json={
+                'username': self.trekker.username,
+                'password': 'walker-password',
+                'role': 'trekker',
+            }).status_code,
+            401,
+        )
+
+        response = self.client.patch(
+            f'/api/admin/users/{self.staff_user.id}/status',
+            headers=headers,
+            json={'blacklisted': True},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            self.client.get(
+                '/api/staff/dashboard',
+                headers=self.auth_headers(self.staff_user, 'staff'),
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f'/api/admin/users/{self.admin.id}/status',
+                headers=headers,
+                json={'active': False},
+            ).status_code,
+            403,
+        )
+
+    def test_admin_reports_include_booking_and_trek_statistics(self):
+        headers = self.auth_headers(self.admin, 'admin')
+        db.session.add(Booking(
+            user_id=self.trekker.id,
+            trek_id=self.trek.id,
+            status='Booked',
+        ))
+        db.session.commit()
+
+        response = self.client.get('/api/admin/reports', headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['users'], 2)
+        self.assertEqual(response.json['staff'], 1)
+        self.assertEqual(response.json['total_treks'], 1)
+        self.assertEqual(response.json['active_bookings'], 1)
+
+    def test_admin_cannot_remove_trek_with_booking_history(self):
+        headers = self.auth_headers(self.admin, 'admin')
+        db.session.add(Booking(
+            user_id=self.trekker.id,
+            trek_id=self.trek.id,
+            status='Cancelled',
+        ))
+        db.session.commit()
+
+        response = self.client.delete(f'/api/admin/treks/{self.trek.id}', headers=headers)
+        self.assertEqual(response.status_code, 409)
+        self.assertIsNotNone(db.session.get(Trek, self.trek.id))
+
+    def test_admin_completing_trek_completes_active_bookings(self):
+        booking = Booking(
+            user_id=self.trekker.id,
+            trek_id=self.trek.id,
+            status='Booked',
+        )
+        db.session.add(booking)
+        db.session.commit()
+        response = self.client.patch(
+            f'/api/admin/treks/{self.trek.id}',
+            headers=self.auth_headers(self.admin, 'admin'),
+            json={
+                'name': self.trek.name,
+                'location': self.trek.location,
+                'description': self.trek.description,
+                'difficulty': self.trek.difficulty,
+                'duration': self.trek.duration,
+                'available_slots': self.trek.available_slots,
+                'start_date': self.trek.start_date.isoformat(),
+                'end_date': self.trek.end_date.isoformat(),
+                'status': 'Completed',
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(db.session.get(Booking, booking.id).status, 'Completed')
+
     def test_role_mismatch_is_forbidden(self):
         response = self.client.get(
             '/api/admin/treks',

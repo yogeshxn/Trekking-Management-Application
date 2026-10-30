@@ -11,7 +11,7 @@ from flask_jwt_extended import (
     get_jwt_identity,
     jwt_required,
 )
-from sqlalchemy import inspect, text, update
+from sqlalchemy import inspect, or_, text, update
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -46,6 +46,9 @@ def role_required(role):
         def wrapped(*args, **kwargs):
             if get_jwt().get('role') != role:
                 return jsonify({'error': 'You do not have permission to perform this action.'}), 403
+            user = db.session.get(User, int(get_jwt_identity()))
+            if not user or not user.active or user.blacklisted or user.role != role:
+                return jsonify({'error': 'This account is inactive or unavailable.'}), 403
             return handler(*args, **kwargs)
 
         return wrapped
@@ -125,6 +128,11 @@ def initialize_database():
     staff_columns = {column['name'] for column in inspector.get_columns('staffs')}
     if 'user_id' not in staff_columns:
         db.session.execute(text('ALTER TABLE staffs ADD COLUMN user_id INTEGER REFERENCES users(id)'))
+    user_columns = {column['name'] for column in inspector.get_columns('users')}
+    if 'active' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN active BOOLEAN NOT NULL DEFAULT 1'))
+    if 'blacklisted' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN blacklisted BOOLEAN NOT NULL DEFAULT 0'))
     db.session.execute(
         text('CREATE UNIQUE INDEX IF NOT EXISTS ix_staffs_user_id ON staffs (user_id)')
     )
@@ -181,7 +189,13 @@ def login():
         return jsonify({'error': 'Invalid account role.'}), 400
 
     user = User.query.filter_by(username=username, role=role).first()
-    if not user or not isinstance(password, str) or not verify_password(user, password):
+    if (
+        not user
+        or not user.active
+        or user.blacklisted
+        or not isinstance(password, str)
+        or not verify_password(user, password)
+    ):
         return jsonify({'error': 'Invalid username, password, or role.'}), 401
 
     access_token = create_access_token(
@@ -356,7 +370,17 @@ def update_assigned_trek_status(trek_id):
 @app.get('/api/admin/treks')
 @role_required('admin')
 def admin_list_treks():
-    treks = Trek.query.order_by(Trek.start_date.asc()).all()
+    query = request.args.get('q', '').strip()
+    treks_query = Trek.query
+    if query:
+        term = f'%{query}%'
+        treks_query = treks_query.filter(or_(
+            Trek.name.ilike(term),
+            Trek.location.ilike(term),
+            Trek.difficulty.ilike(term),
+            Trek.status.ilike(term),
+        ))
+    treks = treks_query.order_by(Trek.start_date.asc()).all()
     return jsonify([trek_summary(trek) for trek in treks])
 
 
@@ -373,11 +397,56 @@ def admin_create_trek():
     return jsonify(trek_summary(trek)), 201
 
 
+@app.patch('/api/admin/treks/<int:trek_id>')
+@role_required('admin')
+def admin_update_trek(trek_id):
+    trek = db.session.get(Trek, trek_id)
+    if not trek:
+        return jsonify({'error': 'Trek not found.'}), 404
+    data, error = parse_trek_payload(request.get_json(silent=True))
+    if error or data is None:
+        return jsonify({'error': error or 'Complete all required trek details.'}), 400
+    for field, value in data.items():
+        setattr(trek, field, value)
+    if trek.status == 'Completed':
+        Booking.query.filter_by(trek_id=trek.id, status='Booked').update(
+            {'status': 'Completed'},
+            synchronize_session=False,
+        )
+    db.session.commit()
+    return jsonify(trek_summary(trek))
+
+
+@app.delete('/api/admin/treks/<int:trek_id>')
+@role_required('admin')
+def admin_delete_trek(trek_id):
+    trek = db.session.get(Trek, trek_id)
+    if not trek:
+        return jsonify({'error': 'Trek not found.'}), 404
+    if Booking.query.filter_by(trek_id=trek.id).first():
+        return jsonify({'error': 'A trek with booking history cannot be removed.'}), 409
+    for staff in Staff.query.filter_by(assigned_trek=trek.id).all():
+        staff.assigned_trek = None
+    db.session.delete(trek)
+    db.session.commit()
+    return jsonify({'message': 'Trek removed.'})
+
+
 @app.get('/api/admin/staff')
 @role_required('admin')
 def admin_list_staff():
+    query = request.args.get('q', '').strip()
+    staff_query = Staff.query.outerjoin(User, Staff.user_id == User.id)
+    if query:
+        term = f'%{query}%'
+        staff_query = staff_query.filter(or_(
+            Staff.name.ilike(term),
+            Staff.phone.ilike(term),
+            User.username.ilike(term),
+            User.email.ilike(term),
+        ))
     result = []
-    for staff in Staff.query.order_by(Staff.name.asc()).all():
+    for staff in staff_query.order_by(Staff.name.asc()).all():
         user = db.session.get(User, staff.user_id) if staff.user_id else None
         trek = db.session.get(Trek, staff.assigned_trek) if staff.assigned_trek else None
         result.append({
@@ -385,10 +454,104 @@ def admin_list_staff():
             'name': staff.name,
             'phone': staff.phone,
             'username': user.username if user else None,
+            'email': user.email if user else None,
+            'active': user.active if user else False,
+            'blacklisted': user.blacklisted if user else False,
             'assigned_trek_id': staff.assigned_trek,
             'assigned_trek_name': trek.name if trek else None,
         })
     return jsonify(result)
+
+
+@app.patch('/api/admin/staff/<int:staff_id>')
+@role_required('admin')
+def admin_update_staff(staff_id):
+    staff = db.session.get(Staff, staff_id)
+    if not staff:
+        return jsonify({'error': 'Staff profile not found.'}), 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Invalid input.'}), 400
+    name = data.get('name', staff.name)
+    phone = data.get('phone', staff.phone)
+    if not isinstance(name, str) or not isinstance(phone, str) or not name.strip() or not phone.strip():
+        return jsonify({'error': 'Enter a staff name and phone number.'}), 400
+    staff.name = name.strip()
+    staff.phone = phone.strip()
+    db.session.commit()
+    return jsonify({'id': staff.id, 'name': staff.name, 'phone': staff.phone})
+
+
+@app.get('/api/admin/users')
+@role_required('admin')
+def admin_list_users():
+    query = request.args.get('q', '').strip()
+    users_query = User.query.outerjoin(Staff, Staff.user_id == User.id)
+    if query:
+        term = f'%{query}%'
+        users_query = users_query.filter(or_(
+            User.username.ilike(term),
+            User.email.ilike(term),
+            User.role.ilike(term),
+            Staff.name.ilike(term),
+            Staff.phone.ilike(term),
+        ))
+    results = []
+    for user in users_query.order_by(User.role.asc(), User.username.asc()).all():
+        staff = Staff.query.filter_by(user_id=user.id).first() if user.role == 'staff' else None
+        results.append({
+            'id': user.id,
+            'username': user.username,
+            'email': user.email,
+            'role': user.role,
+            'active': user.active,
+            'blacklisted': user.blacklisted,
+            'staff_id': staff.id if staff else None,
+            'staff_name': staff.name if staff else None,
+        })
+    return jsonify(results)
+
+
+@app.patch('/api/admin/users/<int:user_id>/status')
+@role_required('admin')
+def admin_update_user_status(user_id):
+    user = db.session.get(User, user_id)
+    if not user:
+        return jsonify({'error': 'User not found.'}), 404
+    if user.role == 'admin':
+        return jsonify({'error': 'Administrator accounts cannot be deactivated or blacklisted here.'}), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return jsonify({'error': 'Choose an account status to update.'}), 400
+    if set(data) - {'active', 'blacklisted'}:
+        return jsonify({'error': 'Only active and blacklisted status values can be updated.'}), 400
+    if any(not isinstance(value, bool) for value in data.values()):
+        return jsonify({'error': 'Account status values must be true or false.'}), 400
+    for field in ('active', 'blacklisted'):
+        if field in data:
+            setattr(user, field, data[field])
+    db.session.commit()
+    return jsonify({
+        'id': user.id,
+        'active': user.active,
+        'blacklisted': user.blacklisted,
+    })
+
+
+@app.get('/api/admin/reports')
+@role_required('admin')
+def admin_reports():
+    return jsonify({
+        'users': User.query.filter_by(role='trekker').count(),
+        'staff': User.query.filter_by(role='staff').count(),
+        'total_treks': Trek.query.count(),
+        'open_treks': Trek.query.filter_by(status='Open').count(),
+        'completed_treks': Trek.query.filter_by(status='Completed').count(),
+        'total_bookings': Booking.query.count(),
+        'active_bookings': Booking.query.filter_by(status='Booked').count(),
+        'completed_bookings': Booking.query.filter_by(status='Completed').count(),
+        'cancelled_bookings': Booking.query.filter_by(status='Cancelled').count(),
+    })
 
 
 @app.post('/api/admin/staff')

@@ -12,6 +12,8 @@ class User(db.Model):
     email = db.Column(db.String(120), unique=True, nullable=False)
     password = db.Column(db.String(200), nullable = False)
     role = db.Column(db.String(20), nullable = False, default = 'trekker') #admin, trekker, staff
+    active = db.Column(db.Boolean, nullable=False, default=True)
+    blacklisted = db.Column(db.Boolean, nullable=False, default=False)
 
 
 class Trek(db.Model):
