@@ -21,6 +21,9 @@ app = Flask(__name__)
 app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('TMA_DATABASE_URI', 'sqlite:///tma.db')
 app.config['SECRET_KEY'] = '1234'
 app.config['JWT_SECRET_KEY'] = 'super-secret-key'
+app.config['INITIAL_ADMIN_USERNAME'] = os.environ.get('TMA_ADMIN_USERNAME', 'admin')
+app.config['INITIAL_ADMIN_EMAIL'] = os.environ.get('TMA_ADMIN_EMAIL', 'admin@gmail.com')
+app.config['INITIAL_ADMIN_PASSWORD'] = os.environ.get('TMA_ADMIN_PASSWORD', 'admin123')
 
 CORS(app)
 JWTManager(app)
@@ -139,6 +142,37 @@ def initialize_database():
     db.session.execute(
         text('CREATE UNIQUE INDEX IF NOT EXISTS uq_booking_user_trek ON bookings (user_id, trek_id)')
     )
+    db.session.commit()
+    ensure_initial_admin()
+
+
+def ensure_initial_admin():
+    admins = User.query.filter_by(role='admin').all()
+    if len(admins) > 1:
+        raise RuntimeError(
+            'Multiple administrator accounts exist. Resolve them before starting the application.'
+        )
+    if admins:
+        return
+
+    username = app.config['INITIAL_ADMIN_USERNAME'].strip()
+    email = app.config['INITIAL_ADMIN_EMAIL'].strip().lower()
+    password = app.config['INITIAL_ADMIN_PASSWORD']
+    if not username or not email or not isinstance(password, str) or len(password) < 8:
+        raise RuntimeError(
+            'Configure an initial administrator username, email, and password of at least 8 characters.'
+        )
+    if User.query.filter(or_(User.username == username, User.email == email)).first():
+        raise RuntimeError(
+            'The configured initial administrator username or email is already in use.'
+        )
+
+    admin = User()
+    admin.username = username
+    admin.email = email
+    admin.password = generate_password_hash(password)
+    admin.role = 'admin'
+    db.session.add(admin)
     db.session.commit()
 
 
@@ -757,12 +791,4 @@ def home():
 if __name__ == '__main__':
     with app.app_context():
         initialize_database()
-        if not User.query.filter_by(username='admin').first():
-            admin = User()
-            admin.username = 'admin'
-            admin.email = 'admin@gmail.com'
-            admin.password = generate_password_hash('admin123')
-            admin.role = 'admin'
-            db.session.add(admin)
-            db.session.commit()
     app.run(debug=True)

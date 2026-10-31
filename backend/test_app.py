@@ -22,6 +22,9 @@ class TrekkingApiTests(unittest.TestCase):
         app.config.update(
             TESTING=True,
             JWT_SECRET_KEY='test-secret-key-with-at-least-thirty-two-bytes',
+            INITIAL_ADMIN_USERNAME='bootstrap-admin',
+            INITIAL_ADMIN_EMAIL='bootstrap-admin@example.test',
+            INITIAL_ADMIN_PASSWORD='bootstrap-admin-password',
         )
 
     def setUp(self):
@@ -33,12 +36,7 @@ class TrekkingApiTests(unittest.TestCase):
         initialize_database()
         self.client = app.test_client()
 
-        self.admin = User(
-            username='admin-test',
-            email='admin@example.test',
-            password=generate_password_hash('admin-password'),
-            role='admin',
-        )
+        self.admin = User.query.filter_by(role='admin').one()
         self.trekker = User(
             username='walker',
             email='walker@example.test',
@@ -57,7 +55,7 @@ class TrekkingApiTests(unittest.TestCase):
             password=generate_password_hash('guide-password'),
             role='staff',
         )
-        db.session.add_all([self.admin, self.trekker, self.other_trekker, self.staff_user])
+        db.session.add_all([self.trekker, self.other_trekker, self.staff_user])
         db.session.flush()
 
         self.trek = Trek(
@@ -116,6 +114,46 @@ class TrekkingApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         created = User.query.filter_by(username='new-walker').one()
         self.assertEqual(created.role, 'trekker')
+
+    def test_database_initialization_creates_exactly_one_programmatic_admin(self):
+        admins = User.query.filter_by(role='admin').all()
+        self.assertEqual(len(admins), 1)
+        self.assertEqual(admins[0].username, 'bootstrap-admin')
+        self.assertEqual(
+            self.client.post('/admin-login', json={
+                'username': 'bootstrap-admin',
+                'password': 'bootstrap-admin-password',
+                'role': 'admin',
+            }).status_code,
+            200,
+        )
+
+        initialize_database()
+        self.assertEqual(User.query.filter_by(role='admin').count(), 1)
+
+    def test_database_initialization_rejects_multiple_admins(self):
+        extra_admin = User(
+            username='extra-admin',
+            email='extra-admin@example.test',
+            password=generate_password_hash('another-admin-password'),
+            role='admin',
+        )
+        db.session.add(extra_admin)
+        db.session.commit()
+
+        with self.assertRaisesRegex(RuntimeError, 'Multiple administrator accounts exist'):
+            initialize_database()
+
+    def test_admin_registration_is_forced_to_trekker_role(self):
+        response = self.client.post('/register', json={
+            'username': 'attempted-admin',
+            'email': 'attempted-admin@example.test',
+            'password': 'a-long-password',
+            'role': 'admin',
+        })
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(User.query.filter_by(role='admin').count(), 1)
+        self.assertEqual(User.query.filter_by(username='attempted-admin').one().role, 'trekker')
 
     def test_trekker_can_browse_book_cancel_and_rebook(self):
         headers = self.auth_headers(self.trekker, 'trekker')
