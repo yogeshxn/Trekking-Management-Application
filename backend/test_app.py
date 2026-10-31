@@ -177,11 +177,51 @@ class TrekkingApiTests(unittest.TestCase):
         response = self.client.patch(
             f'/api/staff/treks/{self.trek.id}/status',
             headers=headers,
+            json={'status': 'Closed', 'available_slots': 0},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(db.session.get(Trek, self.trek.id).status, 'Closed')
+        self.assertEqual(db.session.get(Trek, self.trek.id).available_slots, 0)
+
+        response = self.client.patch(
+            f'/api/staff/treks/{self.trek.id}/status',
+            headers=headers,
             json={'status': 'Completed'},
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(db.session.get(Trek, self.trek.id).status, 'Completed')
         self.assertEqual(db.session.get(Booking, booking.id).status, 'Completed')
+
+    def test_staff_cannot_set_invalid_available_slots_or_update_unassigned_treks(self):
+        headers = self.auth_headers(self.staff_user, 'staff')
+        for slots in (-1, 1.5, '2.5', True):
+            response = self.client.patch(
+                f'/api/staff/treks/{self.trek.id}/status',
+                headers=headers,
+                json={'available_slots': slots},
+            )
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(db.session.get(Trek, self.trek.id).available_slots, 2)
+
+        other_trek = Trek(
+            name='Unassigned route',
+            location='South Range',
+            difficulty='Easy',
+            duration=1,
+            available_slots=4,
+            status='Open',
+            start_date=date.today() + timedelta(days=40),
+            end_date=date.today() + timedelta(days=40),
+        )
+        db.session.add(other_trek)
+        db.session.commit()
+        response = self.client.patch(
+            f'/api/staff/treks/{other_trek.id}/status',
+            headers=headers,
+            json={'available_slots': 1},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(db.session.get(Trek, other_trek.id).available_slots, 4)
 
     def test_admin_can_create_staff_account_and_assign_trek(self):
         headers = self.auth_headers(self.admin, 'admin')

@@ -59,22 +59,43 @@
 
           <p v-if="dashboard.trek.description" class="assigned-description">{{ dashboard.trek.description }}</p>
 
-          <div class="staff-action-bar">
+          <div v-if="dashboard.trek.status !== 'Completed'" class="staff-action-bar">
             <div>
-              <strong>Update trek status</strong>
-              <p>Changing status to completed also marks all active bookings complete.</p>
+              <strong>Manage trek details</strong>
+              <p>Set remaining places and control booking availability. Completing the trek marks active bookings complete.</p>
             </div>
             <div class="staff-actions">
+              <label>
+                <span>Available slots</span>
+                <input
+                  v-model.number="nextAvailableSlots"
+                  type="number"
+                  min="0"
+                  step="1"
+                  required
+                  aria-label="Available slots"
+                />
+              </label>
               <select v-model="nextStatus" aria-label="New trek status">
                 <option>Open</option>
                 <option>Closed</option>
-                <option>Completed</option>
               </select>
-              <button type="button" :disabled="isUpdating || nextStatus === dashboard.trek.status" @click="updateStatus">
-                {{ isUpdating ? 'Updating…' : 'Save status' }}
+              <button
+                type="button"
+                :disabled="isUpdating || (
+                  nextStatus === dashboard.trek.status &&
+                  nextAvailableSlots === dashboard.trek.available_slots
+                )"
+                @click="updateTrek"
+              >
+                {{ isUpdating ? 'Updating…' : 'Save details' }}
+              </button>
+              <button type="button" :disabled="isUpdating" @click="completeTrek">
+                {{ isUpdating ? 'Updating…' : 'Complete trek' }}
               </button>
             </div>
           </div>
+          <p v-else class="trek-completed-note">This trek is completed and can no longer be managed.</p>
         </section>
 
         <section v-else class="no-assignment">
@@ -128,6 +149,7 @@ export default {
     return {
       dashboard: null,
       nextStatus: 'Open',
+      nextAvailableSlots: 0,
       isLoading: true,
       isUpdating: false,
       errorMessage: '',
@@ -143,27 +165,34 @@ export default {
       try {
         const response = await api.get('/api/staff/dashboard')
         this.dashboard = response.data
-        if (response.data.trek) this.nextStatus = response.data.trek.status
+        if (response.data.trek) {
+          this.nextStatus = response.data.trek.status
+          this.nextAvailableSlots = response.data.trek.available_slots
+        }
       } catch (error) {
         this.errorMessage = error.response?.data?.error || 'Could not load your assignment. Please try again.'
       } finally {
         this.isLoading = false
       }
     },
-    async updateStatus() {
+    async updateTrek(status = this.nextStatus) {
       if (!this.dashboard?.trek) return
       this.isUpdating = true
       this.errorMessage = ''
       try {
         await api.patch(`/api/staff/treks/${this.dashboard.trek.id}/status`, {
-          status: this.nextStatus,
+          status,
+          available_slots: this.nextAvailableSlots,
         })
         await this.loadDashboard()
       } catch (error) {
-        this.errorMessage = error.response?.data?.error || 'Could not update the trek status.'
+        this.errorMessage = error.response?.data?.error || 'Could not update the trek details.'
       } finally {
         this.isUpdating = false
       }
+    },
+    completeTrek() {
+      this.updateTrek('Completed')
     },
     formatDate(value) {
       const [year, month, day] = value.split('-').map(Number)
@@ -453,7 +482,27 @@ export default {
 
 .staff-actions {
   display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.staff-actions label {
+  display: grid;
+  gap: 4px;
+  color: #788278;
+  font-size: 8px;
+}
+
+.staff-actions input {
+  width: 95px;
+  min-height: 35px;
+  padding: 0 8px;
+  border: 1px solid #dce3d9;
+  background: #fff;
+  color: #425747;
+  font: inherit;
+  font-size: 10px;
 }
 
 .staff-actions select,
@@ -478,6 +527,14 @@ export default {
 .staff-actions button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+.trek-completed-note {
+  margin: 0;
+  padding: 16px 20px;
+  border-top: 1px solid #edf0ea;
+  color: #68786b;
+  font-size: 10px;
 }
 
 .no-assignment {

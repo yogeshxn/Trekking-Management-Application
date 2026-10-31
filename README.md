@@ -5,7 +5,7 @@ A trekking coordination app with separate workspaces for trekkers, field staff, 
 ## What it supports
 
 - Trekkers can browse upcoming open treks, search by route or location, filter by difficulty, reserve an available place, review bookings, and cancel an active booking.
-- Staff can review their assigned trek and participant roster, then update the trek status. Completing a trek also marks its active bookings complete.
+- Staff accounts provisioned by administrators can review their assigned trek and participant roster, manage remaining slots and booking status, and mark the trek completed. Completing a trek also marks its active bookings complete.
 - Administrators can create, update, and remove treks; create and manage staff accounts; assign staff; search users, staff, and treks; deactivate or blacklist accounts; and review trekking and booking statistics.
 - Trekker, staff, and administrator APIs require a role-specific JWT. Public registration always creates a trekker account.
 

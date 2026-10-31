@@ -353,18 +353,45 @@ def update_assigned_trek_status(trek_id):
         return jsonify({'error': 'This trek is not assigned to your staff account.'}), 403
 
     data = request.get_json(silent=True)
-    status = data.get('status') if isinstance(data, dict) else None
-    if status not in ('Open', 'Closed', 'Completed'):
-        return jsonify({'error': 'Choose Open, Closed, or Completed.'}), 400
+    if not isinstance(data, dict) or not data or set(data) - {'status', 'available_slots'}:
+        return jsonify({'error': 'Provide a valid trek status or available slot count.'}), 400
 
-    trek.status = status
-    if status == 'Completed':
+    status = data.get('status')
+    if 'status' in data:
+        if status not in ('Open', 'Closed', 'Completed'):
+            return jsonify({'error': 'Choose Open, Closed, or Completed.'}), 400
+
+    parsed_slots = None
+    if 'available_slots' in data:
+        slots = data['available_slots']
+        try:
+            parsed_slots = int(slots)
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Available slots must be a whole number greater than or equal to zero.'}), 400
+        if (
+            isinstance(slots, bool)
+            or parsed_slots < 0
+            or (isinstance(slots, float) and not slots.is_integer())
+            or (isinstance(slots, str) and str(parsed_slots) != slots.strip())
+        ):
+            return jsonify({'error': 'Available slots must be a whole number greater than or equal to zero.'}), 400
+
+    if status is not None:
+        trek.status = status
+    if parsed_slots is not None:
+        trek.available_slots = parsed_slots
+
+    if trek.status == 'Completed':
         Booking.query.filter_by(trek_id=trek.id, status='Booked').update(
             {'status': 'Completed'},
             synchronize_session=False,
         )
     db.session.commit()
-    return jsonify({'message': 'Trek status updated.', 'status': trek.status})
+    return jsonify({
+        'message': 'Trek details updated.',
+        'status': trek.status,
+        'available_slots': trek.available_slots,
+    })
 
 
 @app.get('/api/admin/treks')
