@@ -107,6 +107,7 @@
               <select v-model="trekForm.status" required>
                 <option>Open</option>
                 <option>Closed</option>
+                <option>Started</option>
                 <option>Completed</option>
               </select>
             </label>

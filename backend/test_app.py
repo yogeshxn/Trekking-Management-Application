@@ -290,16 +290,25 @@ class TrekkingApiTests(unittest.TestCase):
         response = self.client.get('/api/staff/dashboard', headers=headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json['trek']['name'], 'Cedar Ridge')
+        self.assertEqual(response.json['participants_count'], 1)
         self.assertEqual(response.json['participants'][0]['username'], 'walker')
 
         response = self.client.patch(
             f'/api/staff/treks/{self.trek.id}/status',
             headers=headers,
-            json={'status': 'Closed', 'available_slots': 0},
+            json={'status': 'Started', 'available_slots': 0},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(db.session.get(Trek, self.trek.id).status, 'Closed')
+        self.assertEqual(db.session.get(Trek, self.trek.id).status, 'Started')
         self.assertEqual(db.session.get(Trek, self.trek.id).available_slots, 0)
+        self.assertEqual(db.session.get(Booking, booking.id).status, 'Booked')
+        self.assertEqual(
+            self.client.post(
+                f'/api/treks/{self.trek.id}/bookings',
+                headers=self.auth_headers(self.other_trekker, 'trekker'),
+            ).status_code,
+            404,
+        )
 
         response = self.client.patch(
             f'/api/staff/treks/{self.trek.id}/status',
@@ -309,6 +318,8 @@ class TrekkingApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(db.session.get(Trek, self.trek.id).status, 'Completed')
         self.assertEqual(db.session.get(Booking, booking.id).status, 'Completed')
+        dashboard_response = self.client.get('/api/staff/dashboard', headers=headers)
+        self.assertEqual(dashboard_response.json['participants_count'], 1)
 
     def test_staff_cannot_set_invalid_available_slots_or_update_unassigned_treks(self):
         headers = self.auth_headers(self.staff_user, 'staff')

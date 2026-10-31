@@ -86,7 +86,7 @@ def parse_trek_payload(data):
         return None, 'The end date cannot be before the start date.'
 
     status = data.get('status', 'Open')
-    if status not in ('Open', 'Closed', 'Completed'):
+    if status not in ('Open', 'Closed', 'Started', 'Completed'):
         return None, 'Choose a valid trek status.'
 
     return {
@@ -421,7 +421,10 @@ def staff_dashboard():
     trek = Trek.query.filter_by(assigned_staff_id=staff.id).first()
     participants = []
     if trek:
-        bookings = Booking.query.filter_by(trek_id=trek.id, status='Booked').all()
+        bookings = Booking.query.filter(
+            Booking.trek_id == trek.id,
+            Booking.status.in_(('Booked', 'Completed')),
+        ).order_by(Booking.booking_date.asc()).all()
         for booking in bookings:
             user = db.session.get(User, booking.user_id)
             if user:
@@ -436,6 +439,7 @@ def staff_dashboard():
         'staff': {'id': staff.id, 'name': staff.name, 'phone': staff.phone},
         'trek': trek_summary(trek) if trek else None,
         'participants': participants,
+        'participants_count': len(participants),
     })
 
 
@@ -454,8 +458,8 @@ def update_assigned_trek_status(trek_id):
 
     status = data.get('status')
     if 'status' in data:
-        if status not in ('Open', 'Closed', 'Completed'):
-            return jsonify({'error': 'Choose Open, Closed, or Completed.'}), 400
+        if status not in ('Open', 'Closed', 'Started', 'Completed'):
+            return jsonify({'error': 'Choose Open, Closed, Started, or Completed.'}), 400
 
     parsed_slots = None
     if 'available_slots' in data:

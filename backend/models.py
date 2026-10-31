@@ -26,7 +26,7 @@ class Trek(db.Model):
     duration = db.Column(db.Integer, nullable = False)
     available_slots = db.Column(db.Integer, nullable = False)
     assigned_staff_id = db.Column(db.Integer, db.ForeignKey('staffs.id'), nullable = True)
-    status = db.Column(db.String(20), nullable = False, default = 'Pending') # Pending, Approved, Open, Closed, Completed
+    status = db.Column(db.String(20), nullable = False, default = 'Pending') # Pending, Approved, Open, Closed, Started, Completed
     start_date = db.Column(db.Date, nullable = False)
     end_date = db.Column(db.Date, nullable = False)
 

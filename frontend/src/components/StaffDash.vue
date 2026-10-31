@@ -53,7 +53,7 @@
             </div>
             <div class="assigned-detail">
               <span class="assigned-detail-label">GROUP SIZE</span>
-              <strong>{{ dashboard.participants.length }} {{ dashboard.participants.length === 1 ? 'participant' : 'participants' }}</strong>
+              <strong>{{ dashboard.participants_count }} {{ dashboard.participants_count === 1 ? 'participant' : 'participants' }}</strong>
             </div>
           </div>
 
@@ -79,6 +79,7 @@
               <select v-model="nextStatus" aria-label="New trek status">
                 <option>Open</option>
                 <option>Closed</option>
+                <option>Started</option>
               </select>
               <button
                 type="button"
@@ -110,7 +111,7 @@
               <p class="staff-eyebrow">YOUR GROUP</p>
               <h2>Participants</h2>
             </div>
-            <span class="participant-count">{{ dashboard.participants.length }} registered</span>
+            <span class="participant-count">{{ dashboard.participants_count }} registered</span>
           </div>
 
           <div v-if="dashboard.participants.length" class="participant-table-wrap">
@@ -418,6 +419,11 @@ export default {
 .status-closed {
   background: #f3edda;
   color: #816d36;
+}
+
+.status-started {
+  background: #e6ecdf;
+  color: #496744;
 }
 
 .status-completed {

@@ -169,6 +169,7 @@
             <h2>{{ booking.trek.name }}</h2>
             <p>{{ formatDate(booking.trek.start_date) }} – {{ formatDate(booking.trek.end_date) }} <span>·</span> {{ booking.trek.duration }} {{ booking.trek.duration === 1 ? 'day' : 'days' }}</p>
             <p class="booking-record">Booked {{ formatDateTime(booking.booking_date) }} <span>·</span> {{ booking.payment_status || 'Payment pending' }}</p>
+            <p class="trek-status-record">Trek status: <strong>{{ booking.trek.status }}</strong></p>
           </div>
           <span class="booking-status" :class="'booking-status--' + booking.status.toLowerCase()">{{ booking.status }}</span>
           <button
@@ -935,6 +936,16 @@ export default {
 
 .booking-information > p:last-child span {
   padding: 0 4px;
+}
+
+.trek-status-record {
+  margin: 6px 0 0;
+  color: #647064;
+  font-size: 10px;
+}
+
+.trek-status-record strong {
+  color: #31513c;
 }
 
 .booking-status {
