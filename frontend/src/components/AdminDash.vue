@@ -10,10 +10,11 @@
       <p class="intro">Manage routes, staff, accounts, and trekking activity.</p>
 
       <div class="summary">
-        <p>Total treks: <strong>{{ treks.length }}</strong></p>
-        <p>Open treks: <strong>{{ openTreksCount }}</strong></p>
-        <p>Staff: <strong>{{ staff.length }}</strong></p>
+        <p>Total treks: <strong>{{ reports.total_treks || 0 }}</strong></p>
+        <p>Open treks: <strong>{{ reports.open_treks || 0 }}</strong></p>
+        <p>Staff: <strong>{{ reports.staff || 0 }}</strong></p>
         <p>Users: <strong>{{ reports.users || 0 }}</strong></p>
+        <p>Total bookings: <strong>{{ reports.total_bookings || 0 }}</strong></p>
       </div>
 
       <nav class="tabs" aria-label="Admin sections">
@@ -37,6 +38,13 @@
           @click="activeTab = 'users'"
         >
           Users
+        </button>
+        <button
+          type="button"
+          :class="{ selected: activeTab === 'bookings' }"
+          @click="activeTab = 'bookings'"
+        >
+          Bookings
         </button>
         <button
           type="button"
@@ -287,6 +295,38 @@
           </div>
         </section>
       </template>
+      <template v-else-if="activeTab === 'bookings'">
+        <section class="panel">
+          <h2>All bookings</h2>
+          <p v-if="!bookings.length">No matching bookings found.</p>
+          <div v-else class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Trekker</th>
+                  <th>Email</th>
+                  <th>Trek</th>
+                  <th>Location</th>
+                  <th>Booked on</th>
+                  <th>Booking status</th>
+                  <th>Payment status</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="booking in bookings" :key="booking.id">
+                  <td>{{ booking.user.username }}</td>
+                  <td>{{ booking.user.email }}</td>
+                  <td>{{ booking.trek.name }}</td>
+                  <td>{{ booking.trek.location }}</td>
+                  <td>{{ formatDateTime(booking.booking_date) }}</td>
+                  <td>{{ booking.status }}</td>
+                  <td>{{ booking.payment_status || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </template>
       <template v-else>
         <section class="panel">
           <h2>Trekking statistics</h2>
@@ -339,6 +379,7 @@ export default {
       treks: [],
       staff: [],
       users: [],
+      bookings: [],
       reports: {},
       searchQuery: '',
       assignmentSelections: {},
@@ -355,9 +396,6 @@ export default {
     }
   },
   computed: {
-    openTreksCount() {
-      return this.treks.filter((trek) => trek.status === 'Open').length
-    },
     reportItems() {
       return [
         { label: 'Trekker accounts', key: 'users' },
@@ -382,15 +420,17 @@ export default {
 
       try {
         const config = { params: { q: this.searchQuery } }
-        const [treksResponse, staffResponse, usersResponse, reportsResponse] = await Promise.all([
+        const [treksResponse, staffResponse, usersResponse, bookingsResponse, reportsResponse] = await Promise.all([
           api.get('/api/admin/treks', config),
           api.get('/api/admin/staff', config),
           api.get('/api/admin/users', config),
+          api.get('/api/admin/bookings', config),
           api.get('/api/admin/reports'),
         ])
         this.treks = treksResponse.data
         this.staff = staffResponse.data
         this.users = usersResponse.data
+        this.bookings = bookingsResponse.data
         this.reports = reportsResponse.data
         this.assignmentSelections = {}
 
@@ -545,6 +585,16 @@ export default {
       if (!value) return '—'
       const [year, month, day] = value.split('-').map(Number)
       return new Date(year, month - 1, day).toLocaleDateString()
+    },
+    formatDateTime(value) {
+      if (!value) return '—'
+      return new Intl.DateTimeFormat(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(new Date(value))
     },
     logout() {
       localStorage.removeItem('token')

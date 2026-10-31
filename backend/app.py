@@ -635,6 +635,50 @@ def admin_list_users():
     return jsonify(results)
 
 
+@app.get('/api/admin/bookings')
+@role_required('admin')
+def admin_list_bookings():
+    query = request.args.get('q', '').strip()
+    bookings_query = Booking.query.join(Trek, Booking.trek_id == Trek.id).join(
+        User,
+        Booking.user_id == User.id,
+    )
+    if query:
+        term = f'%{query}%'
+        bookings_query = bookings_query.filter(or_(
+            User.username.ilike(term),
+            User.email.ilike(term),
+            Trek.name.ilike(term),
+            Trek.location.ilike(term),
+            Booking.status.ilike(term),
+            Booking.payment_status.ilike(term),
+        ))
+
+    return jsonify([
+        {
+            'id': booking.id,
+            'status': booking.status,
+            'payment_status': booking.payment_status,
+            'booking_date': booking.booking_date.isoformat() if booking.booking_date else None,
+            'user': {
+                'id': user.id,
+                'username': user.username,
+                'email': user.email,
+            },
+            'trek': {
+                'id': trek.id,
+                'name': trek.name,
+                'location': trek.location,
+                'start_date': trek.start_date.isoformat(),
+            },
+        }
+        for booking, trek, user in bookings_query
+        .with_entities(Booking, Trek, User)
+        .order_by(Booking.booking_date.desc(), Booking.id.desc())
+        .all()
+    ])
+
+
 @app.patch('/api/admin/users/<int:user_id>/status')
 @role_required('admin')
 def admin_update_user_status(user_id):

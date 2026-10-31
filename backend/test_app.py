@@ -476,6 +476,32 @@ class TrekkingApiTests(unittest.TestCase):
         self.assertEqual(response.json['total_treks'], 1)
         self.assertEqual(response.json['active_bookings'], 1)
 
+    def test_admin_can_view_all_bookings_and_search_them(self):
+        bookings = [
+            Booking(user_id=self.trekker.id, trek_id=self.trek.id, status='Booked'),
+            Booking(user_id=self.other_trekker.id, trek_id=self.trek.id, status='Cancelled'),
+        ]
+        db.session.add_all(bookings)
+        db.session.commit()
+        headers = self.auth_headers(self.admin, 'admin')
+
+        response = self.client.get('/api/admin/bookings', headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json), 2)
+        self.assertEqual(response.json[0]['trek']['name'], 'Cedar Ridge')
+        self.assertIn(response.json[0]['user']['username'], ('walker', 'another-walker'))
+
+        response = self.client.get('/api/admin/bookings?q=another-walker', headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json), 1)
+        self.assertEqual(response.json[0]['user']['username'], 'another-walker')
+
+        forbidden = self.client.get(
+            '/api/admin/bookings',
+            headers=self.auth_headers(self.trekker, 'trekker'),
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
     def test_admin_cannot_remove_trek_with_booking_history(self):
         headers = self.auth_headers(self.admin, 'admin')
         db.session.add(Booking(
