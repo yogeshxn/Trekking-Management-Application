@@ -143,6 +143,86 @@ class TrekkingApiTests(unittest.TestCase):
             201,
         )
 
+    def test_trekker_can_view_and_update_profile(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
+        response = self.client.get('/api/profile', headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {
+            'username': 'walker',
+            'email': 'walker@example.test',
+        })
+
+        response = self.client.patch('/api/profile', headers=headers, json={
+            'username': 'new-walker',
+            'email': 'NEW-WALKER@example.test',
+            'password': 'new-walker-password',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['username'], 'new-walker')
+        self.assertEqual(response.json['email'], 'new-walker@example.test')
+        self.assertEqual(
+            self.client.post('/admin-login', json={
+                'username': 'new-walker',
+                'password': 'new-walker-password',
+                'role': 'trekker',
+            }).status_code,
+            200,
+        )
+
+    def test_profile_update_rejects_invalid_or_duplicate_details(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
+        for payload in (
+            {'email': 'not-an-email'},
+            {'username': '  '},
+            {'password': 'short'},
+            {'password': None},
+            {'role': 'admin'},
+        ):
+            response = self.client.patch('/api/profile', headers=headers, json=payload)
+            self.assertEqual(response.status_code, 400)
+
+        response = self.client.patch('/api/profile', headers=headers, json={
+            'username': self.other_trekker.username,
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(db.session.get(User, self.trekker.id).username, 'walker')
+
+    def test_trekker_booking_list_includes_completed_and_cancelled_history(self):
+        completed = Booking(
+            user_id=self.trekker.id,
+            trek_id=self.trek.id,
+            status='Completed',
+        )
+        cancelled_trek = Trek(
+            name='Willow Path',
+            location='East Range',
+            difficulty='Easy',
+            duration=1,
+            available_slots=3,
+            status='Closed',
+            start_date=date.today() + timedelta(days=60),
+            end_date=date.today() + timedelta(days=60),
+        )
+        db.session.add(cancelled_trek)
+        db.session.flush()
+        cancelled = Booking(
+            user_id=self.trekker.id,
+            trek_id=cancelled_trek.id,
+            status='Cancelled',
+        )
+        db.session.add_all([completed, cancelled])
+        db.session.commit()
+
+        response = self.client.get(
+            '/api/bookings/mine',
+            headers=self.auth_headers(self.trekker, 'trekker'),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {booking['status'] for booking in response.json},
+            {'Completed', 'Cancelled'},
+        )
+
     def test_trekker_cannot_cancel_another_users_booking(self):
         booking = Booking(
             user_id=self.other_trekker.id,

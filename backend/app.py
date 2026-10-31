@@ -219,6 +219,68 @@ def list_available_treks():
     return jsonify([trek_summary(trek) for trek in treks])
 
 
+@app.get('/api/profile')
+@role_required('trekker')
+def get_my_profile():
+    user = db.session.get(User, int(get_jwt_identity()))
+    if user is None:
+        return jsonify({'error': 'User not found.'}), 404
+    return jsonify({
+        'username': user.username,
+        'email': user.email,
+    })
+
+
+@app.patch('/api/profile')
+@role_required('trekker')
+def update_my_profile():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return jsonify({'error': 'Provide profile details to update.'}), 400
+    if set(data) - {'username', 'email', 'password'}:
+        return jsonify({'error': 'Only username, email, and password can be updated.'}), 400
+
+    user = db.session.get(User, int(get_jwt_identity()))
+    if user is None:
+        return jsonify({'error': 'User not found.'}), 404
+    username = data.get('username', user.username)
+    email = data.get('email', user.email)
+    password = data.get('password')
+
+    if (
+        not isinstance(username, str)
+        or not isinstance(email, str)
+        or not username.strip()
+        or len(username.strip()) > 80
+        or not email.strip()
+        or len(email.strip()) > 120
+        or '@' not in email.strip()
+    ):
+        return jsonify({'error': 'Enter a username and valid email address.'}), 400
+    if 'password' in data and (
+        not isinstance(password, str)
+        or len(password) < 8
+    ):
+        return jsonify({'error': 'A new password must have at least 8 characters.'}), 400
+
+    user.username = username.strip()
+    user.email = email.strip().lower()
+    if 'password' in data:
+        assert isinstance(password, str)
+        user.password = generate_password_hash(password)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({'error': 'That username or email is already in use.'}), 409
+
+    return jsonify({
+        'message': 'Profile updated.',
+        'username': user.username,
+        'email': user.email,
+    })
+
+
 @app.get('/api/bookings/mine')
 @role_required('trekker')
 def list_my_bookings():

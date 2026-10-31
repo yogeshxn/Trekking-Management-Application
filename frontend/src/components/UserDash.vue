@@ -48,7 +48,16 @@
             :class="{ 'is-active': activeTab === 'bookings' }"
             @click="activeTab = 'bookings'"
           >
-            My bookings <span class="tab-count">{{ activeBookings.length }}</span>
+            My trips & history <span class="tab-count">{{ bookings.length }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === 'profile'"
+            :class="{ 'is-active': activeTab === 'profile' }"
+            @click="activeTab = 'profile'"
+          >
+            My profile
           </button>
         </div>
         <button class="refresh-button" type="button" :disabled="isLoading" @click="loadData">
@@ -74,6 +83,34 @@
               <option>Moderate</option>
               <option>Hard</option>
             </select>
+          </label>
+          <label class="difficulty-filter">
+            <span>Location</span>
+            <select v-model="locationFilter" aria-label="Filter by location">
+              <option value="">All locations</option>
+              <option v-for="location in locations" :key="location" :value="location">
+                {{ location }}
+              </option>
+            </select>
+          </label>
+          <label class="duration-filter">
+            <span>Duration</span>
+            <input
+              v-model.number="minDuration"
+              type="number"
+              min="1"
+              placeholder="Min days"
+              aria-label="Minimum duration in days"
+            />
+            <span>to</span>
+            <input
+              v-model.number="maxDuration"
+              type="number"
+              min="1"
+              placeholder="Max days"
+              aria-label="Maximum duration in days"
+            />
+            <span>days</span>
           </label>
         </div>
 
@@ -115,13 +152,13 @@
         </section>
         <div v-else class="dashboard-empty">
           <span class="empty-icon" aria-hidden="true">⌁</span>
-          <h2>{{ searchText || difficultyFilter ? 'No treks match those filters' : 'New trails are on the way' }}</h2>
-          <p>{{ searchText || difficultyFilter ? 'Try another search or choose a different difficulty.' : 'There are no upcoming treks open for booking right now. Check again soon.' }}</p>
-          <button v-if="searchText || difficultyFilter" type="button" @click="clearFilters">Clear filters</button>
+          <h2>{{ hasFilters ? 'No treks match those filters' : 'New trails are on the way' }}</h2>
+          <p>{{ hasFilters ? 'Try another search or adjust your filters.' : 'There are no upcoming treks open for booking right now. Check again soon.' }}</p>
+          <button v-if="hasFilters" type="button" @click="clearFilters">Clear filters</button>
         </div>
       </template>
 
-      <section v-else class="booking-list" aria-label="My bookings">
+      <section v-else-if="activeTab === 'bookings'" class="booking-list" aria-label="My trips and trekking history">
         <article v-for="booking in bookings" :key="booking.id" class="booking-card">
           <div class="booking-date">
             <span>{{ datePart(booking.trek.start_date).month }}</span>
@@ -131,8 +168,9 @@
             <p class="trek-location">{{ booking.trek.location }}</p>
             <h2>{{ booking.trek.name }}</h2>
             <p>{{ formatDate(booking.trek.start_date) }} – {{ formatDate(booking.trek.end_date) }} <span>·</span> {{ booking.trek.duration }} {{ booking.trek.duration === 1 ? 'day' : 'days' }}</p>
+            <p class="booking-record">Booked {{ formatDateTime(booking.booking_date) }} <span>·</span> {{ booking.payment_status || 'Payment pending' }}</p>
           </div>
-          <span class="booking-status" :class="{ 'booking-status--cancelled': booking.status === 'Cancelled' }">{{ booking.status }}</span>
+          <span class="booking-status" :class="'booking-status--' + booking.status.toLowerCase()">{{ booking.status }}</span>
           <button
             v-if="booking.status === 'Booked'"
             class="cancel-button"
@@ -145,10 +183,41 @@
         </article>
         <div v-if="!bookings.length" class="dashboard-empty">
           <span class="empty-icon" aria-hidden="true">⌁</span>
-          <h2>Your trips will show up here</h2>
-          <p>Book a place on an upcoming trek and you’ll find your booking details here.</p>
+          <h2>Your trips and history will show up here</h2>
+          <p>Current bookings, completed treks, and cancelled bookings will be listed here.</p>
           <button type="button" @click="activeTab = 'treks'">Explore available treks</button>
         </div>
+      </section>
+
+      <section v-else class="profile-panel" aria-label="Your profile">
+        <div class="profile-heading">
+          <p class="dashboard-eyebrow"><span></span> ACCOUNT DETAILS</p>
+          <h2>My profile</h2>
+          <p>Update your username, email address, or password.</p>
+        </div>
+        <form class="profile-form" @submit.prevent="updateProfile">
+          <label>
+            Username
+            <input v-model.trim="profileForm.username" maxlength="80" autocomplete="username" required />
+          </label>
+          <label>
+            Email address
+            <input v-model.trim="profileForm.email" type="email" maxlength="120" autocomplete="email" required />
+          </label>
+          <label class="profile-password">
+            New password <span>(leave blank to keep your current password)</span>
+            <input
+              v-model="profileForm.password"
+              type="password"
+              minlength="8"
+              autocomplete="new-password"
+              placeholder="At least 8 characters"
+            />
+          </label>
+          <button class="profile-submit" type="submit" :disabled="isSaving">
+            {{ isSaving ? 'Saving…' : 'Save profile' }}
+          </button>
+        </form>
       </section>
     </section>
   </main>
@@ -168,7 +237,12 @@ export default {
       activeTab: 'treks',
       searchText: '',
       difficultyFilter: '',
+      locationFilter: '',
+      minDuration: '',
+      maxDuration: '',
+      profileForm: { username: '', email: '', password: '' },
       isLoading: true,
+      isSaving: false,
       errorMessage: '',
       notice: '',
       busyTrekId: null,
@@ -182,11 +256,35 @@ export default {
     activeBookings() {
       return this.bookings.filter((booking) => booking.status === 'Booked')
     },
+    locations() {
+      return [...new Set(this.availableTreks.map((trek) => trek.location))].sort((a, b) =>
+        a.localeCompare(b),
+      )
+    },
+    hasFilters() {
+      return Boolean(
+        this.searchText ||
+        this.difficultyFilter ||
+        this.locationFilter ||
+        this.minDuration ||
+        this.maxDuration,
+      )
+    },
     filteredTreks() {
       const query = this.searchText.toLocaleLowerCase()
       return this.availableTreks.filter((trek) => {
         const matchesText = !query || `${trek.name} ${trek.location}`.toLocaleLowerCase().includes(query)
-        return matchesText && (!this.difficultyFilter || trek.difficulty === this.difficultyFilter)
+        const matchesDifficulty = !this.difficultyFilter || trek.difficulty === this.difficultyFilter
+        const matchesLocation = !this.locationFilter || trek.location === this.locationFilter
+        const matchesMinDuration = !this.minDuration || trek.duration >= this.minDuration
+        const matchesMaxDuration = !this.maxDuration || trek.duration <= this.maxDuration
+        return (
+          matchesText &&
+          matchesDifficulty &&
+          matchesLocation &&
+          matchesMinDuration &&
+          matchesMaxDuration
+        )
       })
     },
   },
@@ -198,12 +296,18 @@ export default {
       this.isLoading = true
       this.errorMessage = ''
       try {
-        const [treksResponse, bookingsResponse] = await Promise.all([
+        const [treksResponse, bookingsResponse, profileResponse] = await Promise.all([
           api.get('/api/treks'),
           api.get('/api/bookings/mine'),
+          api.get('/api/profile'),
         ])
         this.treks = treksResponse.data
         this.bookings = bookingsResponse.data
+        this.profileForm = {
+          username: profileResponse.data.username,
+          email: profileResponse.data.email,
+          password: '',
+        }
       } catch (error) {
         this.errorMessage = error.response?.data?.error || 'Could not load treks and bookings. Please refresh to try again.'
       } finally {
@@ -241,11 +345,42 @@ export default {
         this.busyBookingId = null
       }
     },
+    async updateProfile() {
+      this.isSaving = true
+      this.errorMessage = ''
+      this.notice = ''
+      const payload = {
+        username: this.profileForm.username,
+        email: this.profileForm.email,
+      }
+      if (this.profileForm.password) payload.password = this.profileForm.password
+      try {
+        const response = await api.patch('/api/profile', payload)
+        this.profileForm = {
+          username: response.data.username,
+          email: response.data.email,
+          password: '',
+        }
+        this.notice = 'Your profile has been updated.'
+      } catch (error) {
+        this.errorMessage = error.response?.data?.error || 'Could not update your profile.'
+      } finally {
+        this.isSaving = false
+      }
+    },
     formatDate(value) {
       const [year, month, day] = value.split('-').map(Number)
       return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(
         new Date(year, month - 1, day),
       )
+    },
+    formatDateTime(value) {
+      if (!value) return '—'
+      return new Intl.DateTimeFormat(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }).format(new Date(value))
     },
     datePart(value) {
       const [year, month, day] = value.split('-').map(Number)
@@ -258,6 +393,9 @@ export default {
     clearFilters() {
       this.searchText = ''
       this.difficultyFilter = ''
+      this.locationFilter = ''
+      this.minDuration = ''
+      this.maxDuration = ''
     },
     logout() {
       localStorage.removeItem('token')
@@ -522,6 +660,25 @@ export default {
 .difficulty-filter select {
   height: 37px;
   padding: 0 10px;
+  border: 1px solid #e0e5dc;
+  background: #fbfbf8;
+  color: #35483a;
+  font: inherit;
+  font-size: 10px;
+}
+
+.duration-filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #7a847b;
+  font-size: 10px;
+}
+
+.duration-filter input {
+  width: 82px;
+  height: 37px;
+  padding: 0 8px;
   border: 1px solid #e0e5dc;
   background: #fbfbf8;
   color: #35483a;
@@ -794,6 +951,84 @@ export default {
   color: #965646;
 }
 
+.booking-status--completed {
+  background: #e4e9e6;
+  color: #4e6558;
+}
+
+.profile-panel {
+  max-width: 720px;
+  margin: 24px auto 0;
+  padding: 24px;
+  border: 1px solid #d7ddd5;
+  border-radius: 4px;
+  background: #fff;
+}
+
+.profile-heading h2 {
+  margin: 0;
+  color: #294533;
+  font-size: 22px;
+}
+
+.profile-heading > p:last-child {
+  margin: 8px 0 20px;
+  color: #657066;
+  font-size: 12px;
+}
+
+.profile-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+}
+
+.profile-form label {
+  display: grid;
+  gap: 6px;
+  color: #425747;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.profile-form input {
+  min-height: 39px;
+  padding: 8px 10px;
+  border: 1px solid #cfd8ce;
+  border-radius: 4px;
+  color: #25352b;
+  font: inherit;
+  font-size: 12px;
+}
+
+.profile-password {
+  grid-column: 1 / -1;
+}
+
+.profile-password span {
+  color: #788278;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.profile-submit {
+  justify-self: start;
+  padding: 10px 14px;
+  border: 1px solid #31513c;
+  border-radius: 4px;
+  background: #31513c;
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.profile-submit:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 .cancel-button {
   padding: 7px 9px;
   border: 1px solid #e4d8d1;
@@ -891,6 +1126,16 @@ export default {
     flex: 1;
   }
 
+  .duration-filter {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+
+  .duration-filter input {
+    flex: 1;
+    min-width: 70px;
+  }
+
   .trek-grid {
     grid-template-columns: 1fr;
   }
@@ -913,6 +1158,22 @@ export default {
   .cancel-button {
     grid-column: 3;
     grid-row: 2;
+  }
+
+  .profile-panel {
+    padding: 16px;
+  }
+
+  .profile-form {
+    grid-template-columns: 1fr;
+  }
+
+  .profile-password {
+    grid-column: auto;
+  }
+
+  .profile-submit {
+    grid-column: 1;
   }
 }
 </style>
