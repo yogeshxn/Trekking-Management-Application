@@ -159,6 +159,33 @@
       </template>
 
       <section v-else-if="activeTab === 'bookings'" class="booking-list" aria-label="My trips and trekking history">
+        <div class="booking-list-heading">
+          <div>
+            <h2>Booking history</h2>
+            <p>Download a CSV copy of your bookings whenever you need it.</p>
+          </div>
+          <div class="booking-export-actions">
+            <button
+              type="button"
+              :disabled="isExporting || (exportTaskId && !exportReady)"
+              @click="requestBookingExport"
+            >
+              {{
+                isExporting
+                  ? 'Queueing export…'
+                  : exportTaskId && !exportReady
+                    ? 'Export in progress…'
+                    : 'Export history CSV'
+              }}
+            </button>
+            <button v-if="exportReady" type="button" @click="downloadBookingExport">
+              Download CSV
+            </button>
+          </div>
+        </div>
+        <p v-if="exportStatusMessage" class="export-status" role="status" aria-live="polite">
+          {{ exportStatusMessage }}
+        </p>
         <article v-for="booking in bookings" :key="booking.id" class="booking-card">
           <div class="booking-date">
             <span>{{ datePart(booking.trek.start_date).month }}</span>
@@ -248,6 +275,12 @@ export default {
       notice: '',
       busyTrekId: null,
       busyBookingId: null,
+      isExporting: false,
+      exportTaskId: null,
+      exportReady: false,
+      exportStatusMessage: '',
+      exportPollTimer: null,
+      isUnmounted: false,
     }
   },
   computed: {
@@ -291,6 +324,10 @@ export default {
   },
   created() {
     this.loadData()
+  },
+  beforeUnmount() {
+    this.isUnmounted = true
+    if (this.exportPollTimer) clearTimeout(this.exportPollTimer)
   },
   methods: {
     async loadData() {
@@ -367,6 +404,68 @@ export default {
         this.errorMessage = error.response?.data?.error || 'Could not update your profile.'
       } finally {
         this.isSaving = false
+      }
+    },
+    async requestBookingExport() {
+      this.isExporting = true
+      this.errorMessage = ''
+      this.exportReady = false
+      this.exportStatusMessage = ''
+      this.exportTaskId = null
+      if (this.exportPollTimer) clearTimeout(this.exportPollTimer)
+      try {
+        const response = await api.post('/api/bookings/export')
+        if (this.isUnmounted) return
+        this.exportTaskId = response.data.task_id
+        this.isUnmounted = false
+        this.exportStatusMessage = 'Your export is queued. This page will notify you when it is ready.'
+        this.pollBookingExport(this.exportTaskId)
+      } catch (error) {
+        this.errorMessage = error.response?.data?.error || 'Could not queue your booking export.'
+      } finally {
+        this.isExporting = false
+      }
+    },
+    async pollBookingExport(taskId) {
+      try {
+        const response = await api.get(`/api/bookings/export/${encodeURIComponent(taskId)}`)
+        if (this.isUnmounted || taskId !== this.exportTaskId) return
+        if (response.data.status === 'SUCCESS' && response.data.ready) {
+          this.exportReady = true
+          this.exportStatusMessage = `Your CSV export is ready (${response.data.row_count} bookings).`
+          return
+        }
+        if (response.data.status === 'FAILURE') {
+          this.exportStatusMessage = response.data.error || 'The export could not be generated.'
+          this.exportTaskId = null
+          return
+        }
+        this.exportStatusMessage = 'Your export is being prepared…'
+        this.exportPollTimer = setTimeout(() => this.pollBookingExport(taskId), 1500)
+      } catch (error) {
+        if (this.isUnmounted) return
+        this.errorMessage = error.response?.data?.error || 'Could not check the export status.'
+        this.exportStatusMessage = ''
+        this.exportTaskId = null
+      }
+    },
+    async downloadBookingExport() {
+      if (!this.exportTaskId || !this.exportReady) return
+      try {
+        const response = await api.get(
+          `/api/bookings/export/${encodeURIComponent(this.exportTaskId)}/download`,
+          { responseType: 'blob' },
+        )
+        const objectUrl = URL.createObjectURL(response.data)
+        const link = document.createElement('a')
+        link.href = objectUrl
+        link.download = 'trekking-history.csv'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      } catch (error) {
+        this.errorMessage = error.response?.data?.error || 'Could not download your booking export.'
       }
     },
     formatDate(value) {
@@ -896,6 +995,54 @@ export default {
   padding: 15px 18px;
   border: 1px solid #e1e6dd;
   background: #fbfbf8;
+}
+
+.booking-list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.booking-list-heading h2 {
+  margin: 0;
+  color: #294533;
+  font-size: 21px;
+}
+
+.booking-list-heading p,
+.export-status {
+  margin: 5px 0 0;
+  color: #657066;
+  font-size: 11px;
+}
+
+.booking-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.booking-export-actions button {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid #31513c;
+  border-radius: 4px;
+  background: #31513c;
+  color: white;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+
+.booking-export-actions button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.export-status {
+  margin-bottom: 12px;
 }
 
 .booking-date {

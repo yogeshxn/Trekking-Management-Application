@@ -3,17 +3,24 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 _original_database_uri = os.environ.get('TMA_DATABASE_URI')
+_original_redis_url = os.environ.pop('TMA_REDIS_URL', None)
+_original_cache_type = os.environ.get('TMA_CACHE_TYPE')
+os.environ['TMA_CACHE_TYPE'] = 'SimpleCache'
 _test_database_directory = tempfile.TemporaryDirectory()
 os.environ['TMA_DATABASE_URI'] = (
     f"sqlite:///{(Path(_test_database_directory.name) / 'test.db').as_posix()}"
 )
 
-from app import app, initialize_database
+from app import app, cache, initialize_database
 from flask_jwt_extended import create_access_token
 from models import Booking, Staff, Trek, User, db
 from werkzeug.security import generate_password_hash
+from celery_app import celery_app
+from tasks import build_monthly_activity_report, create_booking_export, local_today, send_daily_reminders
 
 
 class TrekkingApiTests(unittest.TestCase):
@@ -33,6 +40,7 @@ class TrekkingApiTests(unittest.TestCase):
         db.session.remove()
         db.drop_all()
         db.create_all()
+        cache.clear()
         initialize_database()
         self.client = app.test_client()
 
@@ -97,6 +105,12 @@ class TrekkingApiTests(unittest.TestCase):
             os.environ.pop('TMA_DATABASE_URI', None)
         else:
             os.environ['TMA_DATABASE_URI'] = _original_database_uri
+        if _original_redis_url is not None:
+            os.environ['TMA_REDIS_URL'] = _original_redis_url
+        if _original_cache_type is None:
+            os.environ.pop('TMA_CACHE_TYPE', None)
+        else:
+            os.environ['TMA_CACHE_TYPE'] = _original_cache_type
 
     @staticmethod
     def auth_headers(user, role):
@@ -180,6 +194,165 @@ class TrekkingApiTests(unittest.TestCase):
             self.client.post(f'/api/treks/{self.trek.id}/bookings', headers=headers).status_code,
             201,
         )
+
+    def test_available_trek_cache_is_invalidated_after_booking(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
+        first_response = self.client.get('/api/treks', headers=headers)
+        self.assertEqual(first_response.json[0]['available_slots'], 2)
+
+        self.assertEqual(
+            self.client.post(f'/api/treks/{self.trek.id}/bookings', headers=headers).status_code,
+            201,
+        )
+        refreshed_response = self.client.get('/api/treks', headers=headers)
+        self.assertEqual(refreshed_response.json[0]['available_slots'], 1)
+
+    def test_daily_reminder_emails_users_with_tomorrow_bookings(self):
+        tomorrow = local_today() + timedelta(days=1)
+        tomorrow_trek = Trek(
+            name='Tomorrow Trail',
+            location='East Range',
+            description='Bring water and a rain jacket.',
+            difficulty='Easy',
+            duration=1,
+            available_slots=3,
+            status='Open',
+            start_date=tomorrow,
+            end_date=tomorrow,
+        )
+        db.session.add(tomorrow_trek)
+        db.session.flush()
+        db.session.add(Booking(
+            user_id=self.trekker.id,
+            trek_id=tomorrow_trek.id,
+            status='Booked',
+        ))
+        db.session.commit()
+
+        with patch('tasks.send_email') as send_email_mock:
+            result = send_daily_reminders.run()
+
+        self.assertEqual(result['recipients'], 1)
+        send_email_mock.assert_called_once()
+        self.assertEqual(send_email_mock.call_args.args[0], self.trekker.email)
+        self.assertIn('Bring water and a rain jacket.', send_email_mock.call_args.args[2])
+
+    def test_monthly_report_counts_completed_treks_and_participants(self):
+        period_start = date(2025, 12, 1)
+        period_end = date(2026, 1, 1)
+        completed_trek = Trek(
+            name='Winter Ridge',
+            location='North Range',
+            description='',
+            difficulty='Hard',
+            duration=2,
+            available_slots=5,
+            status='Completed',
+            start_date=date(2025, 12, 10),
+            end_date=date(2025, 12, 11),
+        )
+        db.session.add(completed_trek)
+        db.session.flush()
+        db.session.add_all([
+            Booking(user_id=self.trekker.id, trek_id=completed_trek.id, status='Completed'),
+            Booking(user_id=self.other_trekker.id, trek_id=completed_trek.id, status='Completed'),
+        ])
+        db.session.commit()
+
+        report = build_monthly_activity_report(period_end)
+        self.assertEqual(report['period_start'], period_start)
+        self.assertEqual(report['period_end'], period_end)
+        self.assertEqual(report['treks_conducted'], 1)
+        self.assertEqual(report['users_participated'], 2)
+        self.assertEqual(report['popular_treks'][0]['name'], 'Winter Ridge')
+        self.assertIn('<html>', report['html_body'])
+
+    def test_booking_export_contains_all_booking_history_columns(self):
+        db.session.add(Booking(
+            user_id=self.trekker.id,
+            trek_id=self.trek.id,
+            status='Cancelled',
+        ))
+        db.session.commit()
+        original_export_dir = app.config['EXPORT_DIR']
+        with tempfile.TemporaryDirectory() as export_dir:
+            app.config['EXPORT_DIR'] = export_dir
+            try:
+                export = create_booking_export(self.trekker.id, 'unit-test-export')
+                content = Path(export['path']).read_text(encoding='utf-8-sig')
+            finally:
+                app.config['EXPORT_DIR'] = original_export_dir
+
+        self.assertEqual(export['row_count'], 1)
+        self.assertIn('User ID,Trek Name,Location,Booking Status,Dates', content)
+        self.assertIn('2,Cedar Ridge', content)
+        self.assertIn('Cancelled', content)
+
+    def test_celery_has_daily_and_monthly_schedules(self):
+        schedules = celery_app.conf.beat_schedule
+        self.assertIn('daily-upcoming-trek-reminders', schedules)
+        self.assertIn('monthly-trekking-activity-report', schedules)
+        self.assertEqual(
+            schedules['daily-upcoming-trek-reminders']['task'],
+            'tasks.send_daily_reminders',
+        )
+        self.assertEqual(
+            schedules['monthly-trekking-activity-report']['schedule'].day_of_month,
+            {1},
+        )
+
+    def test_booking_export_job_is_async_and_owned_by_requesting_user(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
+        with patch('tasks.export_booking_history.delay') as enqueue:
+            enqueue.return_value.id = 'export-job-id'
+            response = self.client.post('/api/bookings/export', headers=headers)
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json['task_id'], 'export-job-id')
+        self.assertEqual(cache.get('booking-export-owner:export-job-id'), self.trekker.id)
+
+        with patch('celery_app.celery_app.AsyncResult') as async_result:
+            async_result.return_value = SimpleNamespace(state='PENDING', result=None)
+            status_response = self.client.get(
+                '/api/bookings/export/export-job-id',
+                headers=headers,
+            )
+            self.assertEqual(status_response.status_code, 200)
+            self.assertEqual(status_response.json['status'], 'PENDING')
+
+            other_response = self.client.get(
+                '/api/bookings/export/export-job-id',
+                headers=self.auth_headers(self.other_trekker, 'trekker'),
+            )
+            self.assertEqual(other_response.status_code, 404)
+            async_result.assert_called_once()
+
+    def test_booking_export_is_downloadable_only_after_success(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
+        with tempfile.TemporaryDirectory() as export_dir:
+            export_path = Path(export_dir) / 'ready.csv'
+            export_path.write_text('User ID,Trek Name\n2,Cedar Ridge\n', encoding='utf-8')
+            cache.set('booking-export-owner:ready-job', self.trekker.id, timeout=3600)
+            completed_task = SimpleNamespace(
+                state='SUCCESS',
+                result={'user_id': self.trekker.id, 'path': str(export_path), 'row_count': 1},
+            )
+            with patch('celery_app.celery_app.AsyncResult', return_value=completed_task):
+                response = self.client.get(
+                    '/api/bookings/export/ready-job',
+                    headers=headers,
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.json['ready'])
+                self.assertEqual(response.json['row_count'], 1)
+
+                download_response = self.client.get(
+                    '/api/bookings/export/ready-job/download',
+                    headers=headers,
+                )
+                self.assertEqual(download_response.status_code, 200)
+                self.assertIn(b'Cedar Ridge', download_response.data)
+                download_response.close()
 
     def test_trekker_can_view_and_update_profile(self):
         headers = self.auth_headers(self.trekker, 'trekker')

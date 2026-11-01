@@ -1,8 +1,10 @@
 from datetime import date, datetime, timezone
 from functools import wraps
 import os
+from pathlib import Path
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_file
+from flask_caching import Cache
 from flask_cors import CORS
 from flask_jwt_extended import (
     JWTManager,
@@ -24,10 +26,23 @@ app.config['JWT_SECRET_KEY'] = 'super-secret-key'
 app.config['INITIAL_ADMIN_USERNAME'] = os.environ.get('TMA_ADMIN_USERNAME', 'admin')
 app.config['INITIAL_ADMIN_EMAIL'] = os.environ.get('TMA_ADMIN_EMAIL', 'admin@gmail.com')
 app.config['INITIAL_ADMIN_PASSWORD'] = os.environ.get('TMA_ADMIN_PASSWORD', 'admin123')
+redis_url = os.environ.get('TMA_REDIS_URL', 'redis://localhost:6379/0')
+app.config['CACHE_TYPE'] = os.environ.get('TMA_CACHE_TYPE', 'RedisCache')
+app.config['CACHE_REDIS_URL'] = redis_url
+app.config['CACHE_DEFAULT_TIMEOUT'] = int(os.environ.get('TMA_TREK_CACHE_SECONDS', '60'))
+app.config['EXPORT_DIR'] = os.environ.get(
+    'TMA_EXPORT_DIR',
+    str(Path(__file__).parent / 'instance' / 'exports'),
+)
 
 CORS(app)
 JWTManager(app)
 db.init_app(app)
+cache = Cache(app)
+
+
+def invalidate_available_treks():
+    cache.delete('available_treks')
 
 
 def verify_password(user, password):
@@ -246,11 +261,15 @@ def login():
 @app.get('/api/treks')
 @role_required('trekker')
 def list_available_treks():
-    treks = Trek.query.filter(
-        Trek.status == 'Open',
-        Trek.start_date >= date.today(),
-    ).order_by(Trek.start_date.asc()).all()
-    return jsonify([trek_summary(trek) for trek in treks])
+    treks = cache.get('available_treks')
+    if treks is None:
+        rows = Trek.query.filter(
+            Trek.status == 'Open',
+            Trek.start_date >= date.today(),
+        ).order_by(Trek.start_date.asc()).all()
+        treks = [trek_summary(trek) for trek in rows]
+        cache.set('available_treks', treks)
+    return jsonify(treks)
 
 
 @app.get('/api/profile')
@@ -376,6 +395,7 @@ def book_trek(trek_id):
     except IntegrityError:
         db.session.rollback()
         return jsonify({'error': 'Could not create the booking. Please check for an existing booking.'}), 409
+    invalidate_available_treks()
     return jsonify({'message': 'Your place is booked.', 'booking_id': booking.id}), 201
 
 
@@ -407,7 +427,75 @@ def cancel_booking(booking_id):
     if trek:
         trek.available_slots += 1
     db.session.commit()
+    invalidate_available_treks()
     return jsonify({'message': 'Your booking has been cancelled.'})
+
+
+@app.post('/api/bookings/export')
+@role_required('trekker')
+def request_booking_export():
+    from tasks import export_booking_history
+
+    user_id = int(get_jwt_identity())
+    task = export_booking_history.delay(user_id)
+    cache.set(f'booking-export-owner:{task.id}', user_id, timeout=3600)
+    return jsonify({'task_id': task.id, 'status': 'PENDING'}), 202
+
+
+def get_owned_export(task_id):
+    user_id = int(get_jwt_identity())
+    owner_id = cache.get(f'booking-export-owner:{task_id}')
+    if owner_id is None or owner_id != user_id:
+        return None, (jsonify({'error': 'Export job not found.'}), 404)
+
+    from celery_app import celery_app
+
+    task = celery_app.AsyncResult(task_id)
+    if task.state == 'SUCCESS' and task.result['user_id'] != user_id:
+        return None, (jsonify({'error': 'Export job not found.'}), 404)
+    return task, None
+
+
+@app.get('/api/bookings/export/<task_id>')
+@role_required('trekker')
+def get_booking_export_status(task_id):
+    task, error_response = get_owned_export(task_id)
+    if error_response is not None:
+        return error_response
+    if task is None:
+        return jsonify({'error': 'Export job not found.'}), 404
+    response = {'task_id': task_id, 'status': task.state}
+    if task.state == 'SUCCESS':
+        response.update({
+            'ready': True,
+            'row_count': task.result['row_count'],
+            'download_url': f'/api/bookings/export/{task_id}/download',
+        })
+    elif task.state == 'FAILURE':
+        response['error'] = 'The export could not be generated. Please try again.'
+    return jsonify(response)
+
+
+@app.get('/api/bookings/export/<task_id>/download')
+@role_required('trekker')
+def download_booking_export(task_id):
+    task, error_response = get_owned_export(task_id)
+    if error_response is not None:
+        return error_response
+    if task is None:
+        return jsonify({'error': 'Export job not found.'}), 404
+    if task.state != 'SUCCESS':
+        return jsonify({'error': 'The export is not ready yet.'}), 409
+
+    export_path = Path(task.result['path'])
+    if not export_path.is_file():
+        return jsonify({'error': 'The export file is no longer available. Please request a new export.'}), 410
+    return send_file(
+        export_path,
+        mimetype='text/csv',
+        as_attachment=True,
+        download_name='trekking-history.csv',
+    )
 
 
 @app.get('/api/staff/dashboard')
@@ -487,6 +575,7 @@ def update_assigned_trek_status(trek_id):
             synchronize_session=False,
         )
     db.session.commit()
+    invalidate_available_treks()
     return jsonify({
         'message': 'Trek details updated.',
         'status': trek.status,
@@ -521,6 +610,7 @@ def admin_create_trek():
     trek = Trek(**data)
     db.session.add(trek)
     db.session.commit()
+    invalidate_available_treks()
     return jsonify(trek_summary(trek)), 201
 
 
@@ -541,6 +631,7 @@ def admin_update_trek(trek_id):
             synchronize_session=False,
         )
     db.session.commit()
+    invalidate_available_treks()
     return jsonify(trek_summary(trek))
 
 
@@ -556,6 +647,7 @@ def admin_delete_trek(trek_id):
         staff.assigned_trek = None
     db.session.delete(trek)
     db.session.commit()
+    invalidate_available_treks()
     return jsonify({'message': 'Trek removed.'})
 
 
@@ -827,6 +919,7 @@ def assign_trek_staff(trek_id):
         staff.assigned_trek = trek.id
 
     db.session.commit()
+    invalidate_available_treks()
     return jsonify(trek_summary(trek))
 
 

@@ -11,6 +11,15 @@ A trekking coordination app with separate workspaces for trekkers, field staff, 
 
 ## Run locally
 
+Install backend dependencies:
+
+```powershell
+cd backend
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Start Redis before the API and Celery worker. By default, the application uses `redis://localhost:6379/0` for the Celery queue and shared trek cache; set `TMA_REDIS_URL` to use another Redis URL. Trek responses expire after 60 seconds by default; change this with `TMA_TREK_CACHE_SECONDS`.
+
 Start the API in one terminal:
 
 ```powershell
@@ -18,6 +27,16 @@ cd backend
 .\venv\Scripts\Activate.ps1
 python app.py
 ```
+
+Configure SMTP with `TMA_SMTP_HOST`, `TMA_SMTP_PORT`, `TMA_EMAIL_FROM`, and optionally `TMA_SMTP_USERNAME`, `TMA_SMTP_PASSWORD`, `TMA_SMTP_USE_SSL`, and `TMA_SMTP_STARTTLS`. Daily reminders default to 9:00 and can be changed with `TMA_REMINDER_HOUR`, `TMA_REMINDER_MINUTE`, and `TMA_TIMEZONE`. The monthly report defaults to 9:00 on the first day of each month; set `TMA_REPORT_HOUR` and `TMA_REPORT_MINUTE` to change it.
+
+Run the Celery worker and scheduler in another terminal from `backend`:
+
+```powershell
+.\venv\Scripts\celery.exe -A tasks.celery_app worker --beat --pool=solo --loglevel=INFO
+```
+
+The worker and API must use the same database and export directory. Set `TMA_EXPORT_DIR` if they do not share the default `backend/instance/exports` directory.
 
 Start the frontend in another terminal:
 
@@ -27,7 +46,7 @@ npm install
 npm run dev
 ```
 
-Open the local Vite URL printed in the frontend terminal. The initial administrator defaults to `admin` / `admin123`; set `TMA_ADMIN_USERNAME`, `TMA_ADMIN_EMAIL`, and `TMA_ADMIN_PASSWORD` before starting the backend to configure the bootstrap account. Administrators manage routes, staff assignments, account access, and reports from the admin portal; staff then sign in through the staff portal, and trekkers can register and reserve available places. Treks with booking history cannot be deleted, preserving existing booking records.
+Open the local Vite URL printed in the frontend terminal. The initial administrator defaults to `admin` / `admin123`; set `TMA_ADMIN_USERNAME`, `TMA_ADMIN_EMAIL`, and `TMA_ADMIN_PASSWORD` before starting the backend to configure the bootstrap account. Administrators manage routes, staff assignments, account access, and reports from the admin portal; staff then sign in through the staff portal, and trekkers can register and reserve available places. Trekkers can request a CSV export from their booking-history dashboard; the UI polls the async job and enables download when the file is ready. Treks with booking history cannot be deleted, preserving existing booking records.
 
 ## API tests
 
