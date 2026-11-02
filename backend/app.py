@@ -13,7 +13,7 @@ from flask_jwt_extended import (
     get_jwt_identity,
     jwt_required,
 )
-from sqlalchemy import inspect, or_, text, update
+from sqlalchemy import MetaData, inspect, insert, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -43,6 +43,72 @@ cache = Cache(app)
 
 def invalidate_available_treks():
     cache.delete('available_treks')
+
+
+def migrate_booking_history():
+    inspector = inspect(db.engine)
+    dialect = db.engine.dialect.name
+    unique_constraints = inspector.get_unique_constraints('bookings')
+    unique_indexes = inspector.get_indexes('bookings')
+    legacy_constraints = [
+        constraint for constraint in unique_constraints
+        if set(constraint.get('column_names') or ()) == {'user_id', 'trek_id'}
+    ]
+    legacy_indexes = [
+        index for index in unique_indexes
+        if (
+            index.get('name') == 'uq_booking_user_trek'
+            and not index.get('duplicates_constraint')
+        )
+        or (
+            index.get('unique')
+            and set(index.get('column_names') or ()) == {'user_id', 'trek_id'}
+            and index.get('name') != 'uq_booking_active_user_trek'
+            and not index.get('duplicates_constraint')
+        )
+    ]
+
+    if dialect == 'sqlite' and (legacy_constraints or legacy_indexes):
+        source_table = db.metadata.tables['bookings']
+        columns = [column.name for column in source_table.columns]
+        with db.engine.begin() as connection:
+            connection.exec_driver_sql(
+                'DROP INDEX IF EXISTS uq_booking_active_user_trek'
+            )
+            migration_metadata = MetaData()
+            migration_metadata.reflect(bind=connection, only=('users', 'treks'))
+            replacement_table = source_table.to_metadata(
+                migration_metadata,
+                name='bookings_history_migration',
+            )
+            replacement_table.create(connection)
+            connection.execute(insert(replacement_table).from_select(
+                columns,
+                select(*(source_table.c[column] for column in columns)),
+            ))
+            connection.exec_driver_sql('DROP TABLE bookings')
+            connection.exec_driver_sql(
+                'ALTER TABLE bookings_history_migration RENAME TO bookings'
+            )
+    elif dialect != 'sqlite' and (legacy_constraints or legacy_indexes):
+        preparer = db.engine.dialect.identifier_preparer
+        with db.engine.begin() as connection:
+            for constraint in legacy_constraints:
+                name = constraint['name']
+                if name is None:
+                    continue
+                constraint_name = preparer.quote(name)
+                connection.exec_driver_sql(
+                    f'ALTER TABLE bookings DROP CONSTRAINT {constraint_name}'
+                )
+            for index in legacy_indexes:
+                if index['name'] is None:
+                    continue
+                index_name = preparer.quote(index['name'])
+                connection.exec_driver_sql(f'DROP INDEX {index_name}')
+
+    for index in db.metadata.tables['bookings'].indexes:
+        index.create(db.engine, checkfirst=True)
 
 
 def verify_password(user, password):
@@ -154,10 +220,8 @@ def initialize_database():
     db.session.execute(
         text('CREATE UNIQUE INDEX IF NOT EXISTS ix_staffs_user_id ON staffs (user_id)')
     )
-    db.session.execute(
-        text('CREATE UNIQUE INDEX IF NOT EXISTS uq_booking_user_trek ON bookings (user_id, trek_id)')
-    )
     db.session.commit()
+    migrate_booking_history()
     ensure_initial_admin()
 
 
@@ -206,6 +270,8 @@ def register():
     email = email.strip().lower()
     if not username or '@' not in email or len(password) < 8:
         return jsonify({'error': 'Enter a username, valid email, and password with at least 8 characters.'}), 400
+    if data.get('role') == 'staff':
+        return jsonify({'error': 'Trek staff accounts can only be created by an administrator.'}), 403
 
     user = User()
     user.username = username
@@ -219,7 +285,7 @@ def register():
         db.session.rollback()
         return jsonify({'error': 'That username or email is already registered.'}), 409
 
-    return jsonify({'message': 'Registration successful.'}), 201
+    return jsonify({'message': 'Registration successful.', 'role': 'trekker'}), 201
 
 
 @app.route('/admin-login', methods=['POST'])
@@ -269,6 +335,43 @@ def list_available_treks():
         ).order_by(Trek.start_date.asc()).all()
         treks = [trek_summary(trek) for trek in rows]
         cache.set('available_treks', treks)
+
+    query = request.args.get('q', '').strip().casefold()
+    difficulty = request.args.get('difficulty', '').strip().casefold()
+    location = request.args.get('location', '').strip().casefold()
+
+    def parse_duration(name):
+        value = request.args.get(name)
+        if value is None or value == '':
+            return None
+        try:
+            parsed = int(value)
+        except ValueError:
+            return None
+        return parsed if parsed > 0 else None
+
+    min_duration = parse_duration('min_duration')
+    max_duration = parse_duration('max_duration')
+    for name in ('min_duration', 'max_duration'):
+        value = request.args.get(name)
+        if value not in (None, '') and parse_duration(name) is None:
+            return jsonify({'error': f'{name} must be a whole number greater than zero.'}), 400
+    if min_duration and max_duration and min_duration > max_duration:
+        return jsonify({'error': 'Minimum duration cannot exceed maximum duration.'}), 400
+
+    if difficulty and difficulty not in ('easy', 'moderate', 'hard'):
+        return jsonify({'error': 'Choose Easy, Moderate, or Hard difficulty.'}), 400
+
+    treks = [
+        trek for trek in treks
+        if (
+            (not query or query in f"{trek['name']} {trek['location']}".casefold())
+            and (not difficulty or trek['difficulty'].casefold() == difficulty)
+            and (not location or location in trek['location'].casefold())
+            and (min_duration is None or trek['duration'] >= min_duration)
+            and (max_duration is None or trek['duration'] <= max_duration)
+        )
+    ]
     return jsonify(treks)
 
 
@@ -361,15 +464,18 @@ def book_trek(trek_id):
     if not trek or trek.status != 'Open' or trek.start_date < date.today():
         return jsonify({'error': 'This trek is not currently available to book.'}), 404
 
-    booking = Booking.query.filter_by(user_id=user_id, trek_id=trek_id).first()
-    if booking and booking.status == 'Booked':
+    bookings = Booking.query.filter_by(user_id=user_id, trek_id=trek_id).all()
+    if any(booking.status == 'Booked' for booking in bookings):
         return jsonify({'error': 'You already have a booking for this trek.'}), 409
+    if any(booking.status == 'Completed' for booking in bookings):
+        return jsonify({'error': 'You have already completed this trek.'}), 409
 
     update_result = db.session.execute(
         update(Trek)
         .where(
             Trek.id == trek_id,
             Trek.status == 'Open',
+            Trek.start_date >= date.today(),
             Trek.available_slots > 0,
         )
         .values(available_slots=Trek.available_slots - 1)
@@ -378,17 +484,13 @@ def book_trek(trek_id):
         db.session.rollback()
         return jsonify({'error': 'This trek is fully booked.'}), 409
 
-    if booking:
-        booking.status = 'Booked'
-        booking.payment_status = 'Pending'
-        booking.booking_date = datetime.now(timezone.utc).replace(tzinfo=None)
-    else:
-        booking = Booking()
-        booking.user_id = user_id
-        booking.trek_id = trek_id
-        booking.status = 'Booked'
-        booking.payment_status = 'Pending'
-        db.session.add(booking)
+    booking = Booking()
+    booking.user_id = user_id
+    booking.trek_id = trek_id
+    booking.status = 'Booked'
+    booking.payment_status = 'Pending'
+    booking.booking_date = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.session.add(booking)
 
     try:
         db.session.commit()
@@ -765,7 +867,11 @@ def admin_list_bookings():
                 'id': trek.id,
                 'name': trek.name,
                 'location': trek.location,
+                'difficulty': trek.difficulty,
+                'duration': trek.duration,
+                'status': trek.status,
                 'start_date': trek.start_date.isoformat(),
+                'end_date': trek.end_date.isoformat(),
             },
         }
         for booking, trek, user in bookings_query

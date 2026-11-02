@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import Text
+from sqlalchemy import Index, Text, text
 
 db = SQLAlchemy()
 
@@ -33,7 +33,6 @@ class Trek(db.Model):
 
 class Booking(db.Model):
     __tablename__ = 'bookings'
-    __table_args__ = (db.UniqueConstraint('user_id', 'trek_id', name='uq_booking_user_trek'),)
 
     id = db.Column(db.Integer, primary_key = True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable = False)
@@ -41,6 +40,17 @@ class Booking(db.Model):
     booking_date = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     status = db.Column(db.String(20), nullable = False, default = 'Booked') # Booked, Cancelled, Completed
     payment_status = db.Column(db.String(20), nullable = True, default = 'Pending') # Pending, Paid
+
+    __table_args__ = (
+        Index(
+            'uq_booking_active_user_trek',
+            'user_id',
+            'trek_id',
+            unique=True,
+            sqlite_where=text("status = 'Booked'"),
+            postgresql_where=text("status = 'Booked'"),
+        ),
+    )
 
 
 class Staff(db.Model):

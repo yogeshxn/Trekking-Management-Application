@@ -7,13 +7,13 @@
 
     <section class="auth-card" :aria-labelledby="'auth-heading-' + role">
       <div class="auth-heading">
-        <p>{{ role === 'admin' ? 'ADMIN' : role === 'staff' ? 'TREK STAFF' : 'TREKKER' }} LOGIN</p>
+        <p>{{ mode === 'register' ? 'CREATE ACCOUNT' : role === 'admin' ? 'ADMIN LOGIN' : role === 'staff' ? 'TREK STAFF LOGIN' : 'TREKKER LOGIN' }}</p>
         <h1 :id="'auth-heading-' + role">
           {{ mode === 'register' ? 'Create your account' : role === 'staff' ? 'Staff sign in' : role === 'admin' ? 'Admin sign in' : 'Welcome back' }}
         </h1>
         <span>
           {{ mode === 'register'
-            ? 'Register as a trekker to browse and book trips.'
+            ? 'Create an account to browse and book upcoming treks.'
             : role === 'staff'
               ? 'Sign in to see your assigned trek.'
               : role === 'admin'

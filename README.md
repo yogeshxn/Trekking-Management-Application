@@ -4,10 +4,10 @@ A trekking coordination app with separate workspaces for trekkers, field staff, 
 
 ## What it supports
 
-- Trekkers can register, sign in, update their username, email, and password, browse upcoming open treks, search by route, and filter by location, difficulty, and duration. They can reserve an available place, review booking statuses and trekking history, and cancel an active booking.
-- Staff accounts provisioned by administrators can review their assigned trek and participant roster/count, manage remaining slots and booking status, and mark the trek started or completed. Completing a trek also marks its active bookings complete; completed participants remain visible in the roster.
-- Administrators can create, update, and remove treks; create and manage staff accounts; assign staff; view and search all bookings, users, staff, and treks; deactivate or blacklist accounts; and review trekking and booking statistics.
-- Trekker, staff, and administrator APIs require a role-specific JWT. Public registration always creates a trekker account; staff accounts are provisioned by administrators, and the sole initial administrator is created programmatically during database initialization.
+- Trekkers can register, sign in, update their username, email, and password, browse upcoming open treks, search by route, and filter by location, difficulty, and duration. The trek API accepts `q`, `location`, `difficulty`, `min_duration`, and `max_duration` query parameters. They can reserve an available place, review booking statuses and trekking history, and cancel an active booking. Rebooking after cancellation creates a new history record; only one active booking per user and trek is allowed.
+- Trek staff accounts created by administrators can sign in to review their assigned trek and participant roster/count, manage remaining slots and booking status, and mark the trek started or completed. Staff cannot self-register or access staff features until provisioned by an administrator. Completing a trek also marks its active bookings complete; completed participants remain visible in the roster.
+- Administrators can create, update, and remove treks; create and manage staff accounts; assign staff; view and search all bookings, users, staff, and treks; deactivate or blacklist accounts; and review trekking and booking statistics. The all-bookings view includes booked, cancelled, and completed history.
+- Public registration always creates a trekker account. Staff accounts are created by administrators and can log in only after provisioned; trekker, staff, and administrator APIs require a role-specific JWT. The sole initial administrator is created programmatically during database initialization, and public registration cannot create an administrator account.
 
 ## Run locally
 
