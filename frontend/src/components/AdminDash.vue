@@ -421,25 +421,34 @@ export default {
 
       try {
         const config = { params: { q: this.searchQuery } }
-        const [treksResponse, staffResponse, usersResponse, bookingsResponse, reportsResponse] = await Promise.all([
+        const responses = await Promise.allSettled([
           api.get('/api/admin/treks', config),
           api.get('/api/admin/staff', config),
           api.get('/api/admin/users', config),
           api.get('/api/admin/bookings', config),
           api.get('/api/admin/reports'),
         ])
-        this.treks = treksResponse.data
-        this.staff = staffResponse.data
-        this.users = usersResponse.data
-        this.bookings = bookingsResponse.data
-        this.reports = reportsResponse.data
-        this.assignmentSelections = {}
+        const [treksResponse, staffResponse, usersResponse, bookingsResponse, reportsResponse] = responses
 
-        this.treks.forEach((trek) => {
-          this.assignmentSelections[trek.id] = trek.assigned_staff_id
-            ? String(trek.assigned_staff_id)
-            : ''
-        })
+        if (treksResponse.status === 'fulfilled') {
+          this.treks = treksResponse.value.data
+          this.assignmentSelections = {}
+          this.treks.forEach((trek) => {
+            this.assignmentSelections[trek.id] = trek.assigned_staff_id
+              ? String(trek.assigned_staff_id)
+              : ''
+          })
+        }
+        if (staffResponse.status === 'fulfilled') this.staff = staffResponse.value.data
+        if (usersResponse.status === 'fulfilled') this.users = usersResponse.value.data
+        if (bookingsResponse.status === 'fulfilled') this.bookings = bookingsResponse.value.data
+        if (reportsResponse.status === 'fulfilled') this.reports = reportsResponse.value.data
+
+        const failedResponse = responses.find((response) => response.status === 'rejected')
+        if (failedResponse) {
+          this.errorMessage =
+            failedResponse.reason.response?.data?.error || 'Could not load some dashboard data.'
+        }
       } catch (error) {
         this.errorMessage =
           error.response?.data?.error || 'Could not load the treks and staff list.'
