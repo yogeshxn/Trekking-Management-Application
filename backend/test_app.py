@@ -19,7 +19,6 @@ from app import app, cache, initialize_database, migrate_booking_history
 from flask_jwt_extended import create_access_token
 from models import Booking, Staff, Trek, User, db
 from kombu.exceptions import OperationalError
-from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import inspect, text
 from werkzeug.security import generate_password_hash
 from celery_app import celery_app
@@ -296,16 +295,50 @@ class TrekkingApiTests(unittest.TestCase):
         invalid = self.client.get('/api/treks?min_duration=4&max_duration=2', headers=headers)
         self.assertEqual(invalid.status_code, 400)
 
-    def test_available_treks_load_from_database_when_cache_is_unavailable(self):
+    def test_available_treks_only_returns_bookable_treks_from_database(self):
+        full_trek = Trek(
+            name='Full Trek',
+            location='North Range',
+            difficulty='Easy',
+            duration=1,
+            available_slots=0,
+            status='Open',
+            start_date=date.today() + timedelta(days=40),
+            end_date=date.today() + timedelta(days=40),
+        )
+        closed_trek = Trek(
+            name='Closed Trek',
+            location='North Range',
+            difficulty='Easy',
+            duration=1,
+            available_slots=3,
+            status='Closed',
+            start_date=date.today() + timedelta(days=40),
+            end_date=date.today() + timedelta(days=40),
+        )
+        past_trek = Trek(
+            name='Past Trek',
+            location='North Range',
+            difficulty='Easy',
+            duration=1,
+            available_slots=3,
+            status='Open',
+            start_date=date.today() - timedelta(days=2),
+            end_date=date.today() - timedelta(days=2),
+        )
+        db.session.add_all([full_trek, closed_trek, past_trek])
+        db.session.commit()
         headers = self.auth_headers(self.trekker, 'trekker')
         with (
-            patch('app.cache.get', side_effect=RedisConnectionError('cache unavailable')),
-            patch('app.cache.set', side_effect=RedisConnectionError('cache unavailable')),
+            patch('app.cache.get') as cache_get,
+            patch('app.cache.set') as cache_set,
         ):
             response = self.client.get('/api/treks', headers=headers)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual([trek['name'] for trek in response.json], [self.trek.name])
+        cache_get.assert_not_called()
+        cache_set.assert_not_called()
 
     def test_booking_history_migration_allows_retry_without_erasing_old_records(self):
         old_booking = Booking(
@@ -820,37 +853,6 @@ class TrekkingApiTests(unittest.TestCase):
             db.session.get(Trek, different_dates_response.json['id']).start_date,
             self.trek.start_date + timedelta(days=1),
         )
-
-    def test_trek_create_and_remove_succeed_when_cache_is_unavailable(self):
-        headers = self.auth_headers(self.admin, 'admin')
-        payload = {
-            'name': 'Cache Failure Trek',
-            'location': 'West Range',
-            'description': 'A test route.',
-            'difficulty': 'Easy',
-            'duration': 1,
-            'available_slots': 3,
-            'start_date': (date.today() + timedelta(days=40)).isoformat(),
-            'end_date': (date.today() + timedelta(days=40)).isoformat(),
-            'status': 'Open',
-        }
-
-        with patch('app.cache.delete', side_effect=RedisConnectionError('cache unavailable')):
-            create_response = self.client.post(
-                '/api/admin/treks',
-                headers=headers,
-                json=payload,
-            )
-            self.assertEqual(create_response.status_code, 201)
-            trek_id = create_response.json['id']
-            self.assertIsNotNone(db.session.get(Trek, trek_id))
-
-            delete_response = self.client.delete(
-                f'/api/admin/treks/{trek_id}',
-                headers=headers,
-            )
-            self.assertEqual(delete_response.status_code, 200)
-            self.assertIsNone(db.session.get(Trek, trek_id))
 
     def test_admin_can_search_and_manage_users_and_staff(self):
         headers = self.auth_headers(self.admin, 'admin')

@@ -32,7 +32,6 @@ app.config['INITIAL_ADMIN_PASSWORD'] = os.environ.get('TMA_ADMIN_PASSWORD', 'adm
 redis_url = os.environ.get('TMA_REDIS_URL', 'redis://localhost:6379/0')
 app.config['CACHE_TYPE'] = os.environ.get('TMA_CACHE_TYPE', 'RedisCache')
 app.config['CACHE_REDIS_URL'] = redis_url
-app.config['CACHE_DEFAULT_TIMEOUT'] = int(os.environ.get('TMA_TREK_CACHE_SECONDS', '60'))
 app.config['EXPORT_DIR'] = os.environ.get(
     'TMA_EXPORT_DIR',
     str(Path(__file__).parent / 'instance' / 'exports'),
@@ -42,16 +41,6 @@ CORS(app)
 JWTManager(app)
 db.init_app(app)
 cache = Cache(app)
-
-
-def invalidate_available_treks():
-    try:
-        cache.delete('available_treks')
-    except RedisError:
-        app.logger.warning(
-            'Could not invalidate the available treks cache; cached results may remain until expiration.',
-            exc_info=True,
-        )
 
 
 def migrate_booking_history():
@@ -348,28 +337,12 @@ def login():
 @app.get('/api/treks')
 @role_required('trekker')
 def list_available_treks():
-    try:
-        treks = cache.get('available_treks')
-    except RedisError:
-        app.logger.warning(
-            'Could not read the available treks cache; loading treks from the database.',
-            exc_info=True,
-        )
-        treks = None
-
-    if treks is None:
-        rows = Trek.query.filter(
-            Trek.status == 'Open',
-            Trek.start_date >= date.today(),
-        ).order_by(Trek.start_date.asc()).all()
-        treks = [trek_summary(trek) for trek in rows]
-        try:
-            cache.set('available_treks', treks)
-        except RedisError:
-            app.logger.warning(
-                'Could not cache the available treks; returning the database results.',
-                exc_info=True,
-            )
+    rows = Trek.query.filter(
+        Trek.status == 'Open',
+        Trek.start_date >= date.today(),
+        Trek.available_slots > 0,
+    ).order_by(Trek.start_date.asc()).all()
+    treks = [trek_summary(trek) for trek in rows]
 
     query = request.args.get('q', '').strip().casefold()
     difficulty = request.args.get('difficulty', '').strip().casefold()
@@ -532,7 +505,6 @@ def book_trek(trek_id):
     except IntegrityError:
         db.session.rollback()
         return jsonify({'error': 'Could not create the booking. Please check for an existing booking.'}), 409
-    invalidate_available_treks()
     return jsonify({'message': 'Your place is booked.', 'booking_id': booking.id}), 201
 
 
@@ -564,7 +536,6 @@ def cancel_booking(booking_id):
     if trek:
         trek.available_slots += 1
     db.session.commit()
-    invalidate_available_treks()
     return jsonify({'message': 'Your booking has been cancelled.'})
 
 
@@ -726,7 +697,6 @@ def update_assigned_trek_status(trek_id):
             synchronize_session=False,
         )
     db.session.commit()
-    invalidate_available_treks()
     return jsonify({
         'message': 'Trek details updated.',
         'status': trek.status,
@@ -765,7 +735,6 @@ def admin_create_trek():
     trek = Trek(**data)
     db.session.add(trek)
     db.session.commit()
-    invalidate_available_treks()
     return jsonify(trek_summary(trek)), 201
 
 
@@ -790,7 +759,6 @@ def admin_update_trek(trek_id):
             synchronize_session=False,
         )
     db.session.commit()
-    invalidate_available_treks()
     return jsonify(trek_summary(trek))
 
 
@@ -806,7 +774,6 @@ def admin_delete_trek(trek_id):
         staff.assigned_trek = None
     db.session.delete(trek)
     db.session.commit()
-    invalidate_available_treks()
     return jsonify({'message': 'Trek removed.'})
 
 
@@ -1082,7 +1049,6 @@ def assign_trek_staff(trek_id):
         staff.assigned_trek = trek.id
 
     db.session.commit()
-    invalidate_available_treks()
     return jsonify(trek_summary(trek))
 
 
