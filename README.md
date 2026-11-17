@@ -46,7 +46,7 @@ npm install
 npm run dev
 ```
 
-Open the local Vite URL printed in the frontend terminal. The initial administrator defaults to `admin` / `admin123`; set `TMA_ADMIN_USERNAME`, `TMA_ADMIN_EMAIL`, and `TMA_ADMIN_PASSWORD` before starting the backend to configure the bootstrap account. Administrators manage routes, staff assignments, account access, and reports from the admin portal; staff then sign in through the staff portal, and trekkers can register and reserve available places. Trekkers can request a CSV export from their booking-history dashboard; the UI polls the async job and enables download when the file is ready. Treks with booking history cannot be deleted, preserving existing booking records.
+Open the local Vite URL printed in the frontend terminal. The initial administrator defaults to `admin` / `admin123`; set `TMA_ADMIN_USERNAME`, `TMA_ADMIN_EMAIL`, and `TMA_ADMIN_PASSWORD` before starting the backend to configure the bootstrap account. Administrators manage routes, staff assignments, account access, and reports from the admin portal; staff then sign in through the staff portal, and trekkers can register and reserve available places. Trekkers can request a CSV export from their booking-history dashboard; the UI polls the async job and enables download when the file is ready. If the task queue or export ownership cache is unavailable, the API generates and returns the CSV directly. Treks with booking history cannot be deleted, preserving existing booking records.
 
 ## API tests
 

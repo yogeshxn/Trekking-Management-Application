@@ -334,17 +334,27 @@ export default {
       this.isLoading = true
       this.errorMessage = ''
       try {
-        const [treksResponse, bookingsResponse, profileResponse] = await Promise.all([
+        const responses = await Promise.allSettled([
           api.get('/api/treks'),
           api.get('/api/bookings/mine'),
           api.get('/api/profile'),
         ])
-        this.treks = treksResponse.data
-        this.bookings = bookingsResponse.data
-        this.profileForm = {
-          username: profileResponse.data.username,
-          email: profileResponse.data.email,
-          password: '',
+        const [treksResponse, bookingsResponse, profileResponse] = responses
+
+        if (treksResponse.status === 'fulfilled') this.treks = treksResponse.value.data
+        if (bookingsResponse.status === 'fulfilled') this.bookings = bookingsResponse.value.data
+        if (profileResponse.status === 'fulfilled') {
+          this.profileForm = {
+            username: profileResponse.value.data.username,
+            email: profileResponse.value.data.email,
+            password: '',
+          }
+        }
+
+        const failedResponse = responses.find((response) => response.status === 'rejected')
+        if (failedResponse) {
+          this.errorMessage =
+            failedResponse.reason.response?.data?.error || 'Could not load some dashboard data.'
         }
       } catch (error) {
         this.errorMessage = error.response?.data?.error || 'Could not load treks and bookings. Please refresh to try again.'
@@ -416,6 +426,11 @@ export default {
       try {
         const response = await api.post('/api/bookings/export')
         if (this.isUnmounted) return
+        if (response.headers['content-type']?.includes('text/csv')) {
+          this.saveExportFile(response.data)
+          this.exportStatusMessage = 'Your booking history CSV has been downloaded.'
+          return
+        }
         this.exportTaskId = response.data.task_id
         this.isUnmounted = false
         this.exportStatusMessage = 'Your export is queued. This page will notify you when it is ready.'
@@ -456,17 +471,21 @@ export default {
           `/api/bookings/export/${encodeURIComponent(this.exportTaskId)}/download`,
           { responseType: 'blob' },
         )
-        const objectUrl = URL.createObjectURL(response.data)
-        const link = document.createElement('a')
-        link.href = objectUrl
-        link.download = 'trekking-history.csv'
-        document.body.appendChild(link)
-        link.click()
-        link.remove()
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+        this.saveExportFile(response.data)
       } catch (error) {
         this.errorMessage = error.response?.data?.error || 'Could not download your booking export.'
       }
+    },
+    saveExportFile(data) {
+      const csv = data instanceof Blob ? data : new Blob([data], { type: 'text/csv' })
+      const objectUrl = URL.createObjectURL(csv)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = 'trekking-history.csv'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
     },
     formatDate(value) {
       const [year, month, day] = value.split('-').map(Number)

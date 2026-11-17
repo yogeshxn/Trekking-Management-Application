@@ -18,6 +18,8 @@ os.environ['TMA_DATABASE_URI'] = (
 from app import app, cache, initialize_database, migrate_booking_history
 from flask_jwt_extended import create_access_token
 from models import Booking, Staff, Trek, User, db
+from kombu.exceptions import OperationalError
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import inspect, text
 from werkzeug.security import generate_password_hash
 from celery_app import celery_app
@@ -294,6 +296,17 @@ class TrekkingApiTests(unittest.TestCase):
         invalid = self.client.get('/api/treks?min_duration=4&max_duration=2', headers=headers)
         self.assertEqual(invalid.status_code, 400)
 
+    def test_available_treks_load_from_database_when_cache_is_unavailable(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
+        with (
+            patch('app.cache.get', side_effect=RedisConnectionError('cache unavailable')),
+            patch('app.cache.set', side_effect=RedisConnectionError('cache unavailable')),
+        ):
+            response = self.client.get('/api/treks', headers=headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([trek['name'] for trek in response.json], [self.trek.name])
+
     def test_booking_history_migration_allows_retry_without_erasing_old_records(self):
         old_booking = Booking(
             user_id=self.trekker.id,
@@ -433,12 +446,13 @@ class TrekkingApiTests(unittest.TestCase):
 
     def test_booking_export_job_is_async_and_owned_by_requesting_user(self):
         headers = self.auth_headers(self.trekker, 'trekker')
-        with patch('tasks.export_booking_history.delay') as enqueue:
+        with patch('tasks.export_booking_history.apply_async') as enqueue:
             enqueue.return_value.id = 'export-job-id'
             response = self.client.post('/api/bookings/export', headers=headers)
 
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json['task_id'], 'export-job-id')
+        enqueue.assert_called_once_with(args=(self.trekker.id,), retry=False)
         self.assertEqual(cache.get('booking-export-owner:export-job-id'), self.trekker.id)
 
         with patch('celery_app.celery_app.AsyncResult') as async_result:
@@ -483,6 +497,29 @@ class TrekkingApiTests(unittest.TestCase):
                 self.assertEqual(download_response.status_code, 200)
                 self.assertIn(b'Cedar Ridge', download_response.data)
                 download_response.close()
+
+    def test_booking_export_downloads_synchronously_when_queue_is_unavailable(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
+        db.session.add(Booking(user_id=self.trekker.id, trek_id=self.trek.id))
+        db.session.commit()
+        original_export_dir = app.config['EXPORT_DIR']
+        with tempfile.TemporaryDirectory() as export_dir:
+            app.config['EXPORT_DIR'] = export_dir
+            try:
+                with patch(
+                    'tasks.export_booking_history.apply_async',
+                    side_effect=OperationalError('broker unavailable'),
+                ):
+                    response = self.client.post('/api/bookings/export', headers=headers)
+                try:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.mimetype, 'text/csv')
+                    self.assertIn(b'User ID,Trek Name,Location,Booking Status,Dates', response.data)
+                    self.assertIn(b'Cedar Ridge', response.data)
+                finally:
+                    response.close()
+            finally:
+                app.config['EXPORT_DIR'] = original_export_dir
 
     def test_trekker_can_view_and_update_profile(self):
         headers = self.auth_headers(self.trekker, 'trekker')
@@ -736,6 +773,84 @@ class TrekkingApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(db.session.get(Trek, self.trek.id))
         self.assertIsNone(db.session.get(Staff, self.staff.id).assigned_trek)
+
+    def test_admin_cannot_create_or_update_duplicate_treks(self):
+        headers = self.auth_headers(self.admin, 'admin')
+        duplicate_payload = {
+            'name': self.trek.name.lower(),
+            'location': self.trek.location.lower(),
+            'description': 'Different description.',
+            'difficulty': 'Hard',
+            'duration': 3,
+            'available_slots': 5,
+            'start_date': self.trek.start_date.isoformat(),
+            'end_date': self.trek.end_date.isoformat(),
+            'status': 'Open',
+        }
+
+        duplicate_response = self.client.post(
+            '/api/admin/treks',
+            headers=headers,
+            json=duplicate_payload,
+        )
+        self.assertEqual(duplicate_response.status_code, 409)
+        self.assertEqual(Trek.query.count(), 1)
+
+        different_dates_payload = {
+            **duplicate_payload,
+            'name': self.trek.name,
+            'location': self.trek.location,
+            'start_date': (self.trek.start_date + timedelta(days=1)).isoformat(),
+            'end_date': (self.trek.end_date + timedelta(days=1)).isoformat(),
+        }
+        different_dates_response = self.client.post(
+            '/api/admin/treks',
+            headers=headers,
+            json=different_dates_payload,
+        )
+        self.assertEqual(different_dates_response.status_code, 201)
+
+        update_response = self.client.patch(
+            f"/api/admin/treks/{different_dates_response.json['id']}",
+            headers=headers,
+            json=duplicate_payload,
+        )
+        self.assertEqual(update_response.status_code, 409)
+        self.assertEqual(
+            db.session.get(Trek, different_dates_response.json['id']).start_date,
+            self.trek.start_date + timedelta(days=1),
+        )
+
+    def test_trek_create_and_remove_succeed_when_cache_is_unavailable(self):
+        headers = self.auth_headers(self.admin, 'admin')
+        payload = {
+            'name': 'Cache Failure Trek',
+            'location': 'West Range',
+            'description': 'A test route.',
+            'difficulty': 'Easy',
+            'duration': 1,
+            'available_slots': 3,
+            'start_date': (date.today() + timedelta(days=40)).isoformat(),
+            'end_date': (date.today() + timedelta(days=40)).isoformat(),
+            'status': 'Open',
+        }
+
+        with patch('app.cache.delete', side_effect=RedisConnectionError('cache unavailable')):
+            create_response = self.client.post(
+                '/api/admin/treks',
+                headers=headers,
+                json=payload,
+            )
+            self.assertEqual(create_response.status_code, 201)
+            trek_id = create_response.json['id']
+            self.assertIsNotNone(db.session.get(Trek, trek_id))
+
+            delete_response = self.client.delete(
+                f'/api/admin/treks/{trek_id}',
+                headers=headers,
+            )
+            self.assertEqual(delete_response.status_code, 200)
+            self.assertIsNone(db.session.get(Trek, trek_id))
 
     def test_admin_can_search_and_manage_users_and_staff(self):
         headers = self.auth_headers(self.admin, 'admin')

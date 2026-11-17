@@ -2,6 +2,7 @@ from datetime import date, datetime, timezone
 from functools import wraps
 import os
 from pathlib import Path
+from uuid import uuid4
 
 from flask import Flask, jsonify, request, send_file
 from flask_caching import Cache
@@ -13,7 +14,9 @@ from flask_jwt_extended import (
     get_jwt_identity,
     jwt_required,
 )
-from sqlalchemy import MetaData, inspect, insert, or_, select, text, update
+from kombu.exceptions import OperationalError
+from redis.exceptions import RedisError
+from sqlalchemy import MetaData, func, inspect, insert, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -42,7 +45,13 @@ cache = Cache(app)
 
 
 def invalidate_available_treks():
-    cache.delete('available_treks')
+    try:
+        cache.delete('available_treks')
+    except RedisError:
+        app.logger.warning(
+            'Could not invalidate the available treks cache; cached results may remain until expiration.',
+            exc_info=True,
+        )
 
 
 def migrate_booking_history():
@@ -181,6 +190,18 @@ def parse_trek_payload(data):
         'end_date': end_date,
         'status': status,
     }, None
+
+
+def find_duplicate_trek(data, exclude_trek_id=None):
+    query = Trek.query.filter(
+        func.lower(Trek.name) == data['name'].lower(),
+        func.lower(Trek.location) == data['location'].lower(),
+        Trek.start_date == data['start_date'],
+        Trek.end_date == data['end_date'],
+    )
+    if exclude_trek_id is not None:
+        query = query.filter(Trek.id != exclude_trek_id)
+    return query.first()
 
 
 def trek_summary(trek):
@@ -327,14 +348,28 @@ def login():
 @app.get('/api/treks')
 @role_required('trekker')
 def list_available_treks():
-    treks = cache.get('available_treks')
+    try:
+        treks = cache.get('available_treks')
+    except RedisError:
+        app.logger.warning(
+            'Could not read the available treks cache; loading treks from the database.',
+            exc_info=True,
+        )
+        treks = None
+
     if treks is None:
         rows = Trek.query.filter(
             Trek.status == 'Open',
             Trek.start_date >= date.today(),
         ).order_by(Trek.start_date.asc()).all()
         treks = [trek_summary(trek) for trek in rows]
-        cache.set('available_treks', treks)
+        try:
+            cache.set('available_treks', treks)
+        except RedisError:
+            app.logger.warning(
+                'Could not cache the available treks; returning the database results.',
+                exc_info=True,
+            )
 
     query = request.args.get('q', '').strip().casefold()
     difficulty = request.args.get('difficulty', '').strip().casefold()
@@ -536,11 +571,25 @@ def cancel_booking(booking_id):
 @app.post('/api/bookings/export')
 @role_required('trekker')
 def request_booking_export():
-    from tasks import export_booking_history
+    from tasks import create_booking_export, export_booking_history
 
     user_id = int(get_jwt_identity())
-    task = export_booking_history.delay(user_id)
-    cache.set(f'booking-export-owner:{task.id}', user_id, timeout=3600)
+    try:
+        task = export_booking_history.apply_async(args=(user_id,), retry=False)
+        cache.set(f'booking-export-owner:{task.id}', user_id, timeout=3600)
+    except (OperationalError, RedisError):
+        app.logger.warning(
+            'Could not queue the booking export; generating it synchronously.',
+            exc_info=True,
+        )
+        export = create_booking_export(user_id, uuid4().hex)
+        return send_file(
+            export['path'],
+            mimetype='text/csv',
+            as_attachment=True,
+            download_name='trekking-history.csv',
+        )
+
     return jsonify({'task_id': task.id, 'status': 'PENDING'}), 202
 
 
@@ -708,6 +757,10 @@ def admin_create_trek():
     data, error = parse_trek_payload(request.get_json(silent=True))
     if error or data is None:
         return jsonify({'error': error or 'Complete all required trek details.'}), 400
+    if find_duplicate_trek(data):
+        return jsonify({
+            'error': 'A trek with the same name, location, start date, and end date is already registered.',
+        }), 409
 
     trek = Trek(**data)
     db.session.add(trek)
@@ -725,6 +778,10 @@ def admin_update_trek(trek_id):
     data, error = parse_trek_payload(request.get_json(silent=True))
     if error or data is None:
         return jsonify({'error': error or 'Complete all required trek details.'}), 400
+    if find_duplicate_trek(data, exclude_trek_id=trek.id):
+        return jsonify({
+            'error': 'A trek with the same name, location, start date, and end date is already registered.',
+        }), 409
     for field, value in data.items():
         setattr(trek, field, value)
     if trek.status == 'Completed':
