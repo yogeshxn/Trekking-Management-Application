@@ -18,7 +18,7 @@ cd backend
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Start Redis before the API and Celery worker. By default, the application uses `redis://localhost:6379/0` for the Celery queue and shared export metadata; set `TMA_REDIS_URL` to use another Redis URL. Available treks are loaded directly from the database so new bookings and trek updates appear immediately.
+Start Redis before the API and Celery worker. By default, the application uses `redis://localhost:6379/0` for the Celery queue and shared cache; set `TMA_REDIS_URL` to use another Redis URL. Available treks are cached for 60 seconds by default; change this with `TMA_TREK_CACHE_SECONDS`. Trek data is invalidated after changes, and the API falls back to the database if Redis is unavailable.
 
 Start the API in one terminal:
 

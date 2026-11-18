@@ -17,6 +17,7 @@ os.environ['TMA_DATABASE_URI'] = (
 
 from app import app, cache, initialize_database, migrate_booking_history
 from flask_jwt_extended import create_access_token
+from redis.exceptions import ConnectionError as RedisConnectionError
 from models import Booking, Staff, Trek, User, db
 from kombu.exceptions import OperationalError
 from sqlalchemy import inspect, text
@@ -295,7 +296,7 @@ class TrekkingApiTests(unittest.TestCase):
         invalid = self.client.get('/api/treks?min_duration=4&max_duration=2', headers=headers)
         self.assertEqual(invalid.status_code, 400)
 
-    def test_available_treks_only_returns_bookable_treks_from_database(self):
+    def test_available_treks_only_returns_bookable_treks(self):
         full_trek = Trek(
             name='Full Trek',
             location='North Range',
@@ -329,16 +330,62 @@ class TrekkingApiTests(unittest.TestCase):
         db.session.add_all([full_trek, closed_trek, past_trek])
         db.session.commit()
         headers = self.auth_headers(self.trekker, 'trekker')
+        response = self.client.get('/api/treks', headers=headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([trek['name'] for trek in response.json], [self.trek.name])
+
+    def test_available_treks_are_cached_with_configured_expiration(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
+        with patch('app.cache.set', wraps=cache.set) as cache_set:
+            response = self.client.get('/api/treks', headers=headers)
+
+        self.assertEqual(response.status_code, 200)
+        cache_set.assert_called_once()
+        self.assertEqual(
+            cache_set.call_args.kwargs['timeout'],
+            app.config['TREK_CACHE_SECONDS'],
+        )
+
+    def test_available_treks_fall_back_to_database_when_cache_is_unavailable(self):
+        headers = self.auth_headers(self.trekker, 'trekker')
         with (
-            patch('app.cache.get') as cache_get,
-            patch('app.cache.set') as cache_set,
+            patch('app.cache.get', side_effect=RedisConnectionError('cache unavailable')),
+            patch('app.cache.set', side_effect=RedisConnectionError('cache unavailable')),
         ):
             response = self.client.get('/api/treks', headers=headers)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual([trek['name'] for trek in response.json], [self.trek.name])
-        cache_get.assert_not_called()
-        cache_set.assert_not_called()
+
+    def test_creating_trek_invalidates_available_trek_cache(self):
+        trekker_headers = self.auth_headers(self.trekker, 'trekker')
+        admin_headers = self.auth_headers(self.admin, 'admin')
+        initial_response = self.client.get('/api/treks', headers=trekker_headers)
+        self.assertEqual([trek['name'] for trek in initial_response.json], [self.trek.name])
+
+        payload = {
+            'name': 'Newly Available Trek',
+            'location': 'South Range',
+            'difficulty': 'Easy',
+            'duration': 1,
+            'available_slots': 3,
+            'start_date': (date.today() + timedelta(days=60)).isoformat(),
+            'end_date': (date.today() + timedelta(days=60)).isoformat(),
+            'status': 'Open',
+        }
+        create_response = self.client.post(
+            '/api/admin/treks',
+            headers=admin_headers,
+            json=payload,
+        )
+        self.assertEqual(create_response.status_code, 201)
+
+        updated_response = self.client.get('/api/treks', headers=trekker_headers)
+        self.assertEqual(
+            {trek['name'] for trek in updated_response.json},
+            {self.trek.name, payload['name']},
+        )
 
     def test_booking_history_migration_allows_retry_without_erasing_old_records(self):
         old_booking = Booking(
